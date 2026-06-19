@@ -48,11 +48,10 @@ function streamlinkGetUrl(username: string, quality: string): Promise<string> {
         resolve(url);
       } else {
         const errText = stderr.trim();
-        if (errText.includes("No playable streams") || errText.includes("No streams found")) {
-          reject(new Error("NOT_LIVE"));
-        } else {
-          reject(new Error(errText ? `streamlink: ${errText.slice(0, 300)}` : "STREAMLINK_FAIL"));
-        }
+        // NOTE: "No playable streams found" from streamlink is NOT a reliable
+        // NOT_LIVE signal for TikTok — TikTok's bot protection fires this same
+        // error even when the user IS live. Fall through to yt-dlp in all cases.
+        reject(new Error(errText ? `streamlink: ${errText.slice(0, 300)}` : "STREAMLINK_FAIL"));
       }
     });
 
@@ -93,7 +92,18 @@ function ytdlpGetUrl(username: string): Promise<string> {
         resolve(url);
       } else {
         const errText = stderr.trim();
-        if (errText.includes("is not live") || errText.includes("not currently live")) {
+        const lower = errText.toLowerCase();
+        // Covers all known yt-dlp TikTok "not live" phrasings:
+        //   "The channel is not currently live"  (tiktok:live extractor)
+        //   "is not live" / "not currently live" / "not live streaming"
+        const isNotLive =
+          lower.includes("is not live") ||
+          lower.includes("not currently live") ||
+          lower.includes("not live streaming") ||
+          lower.includes("not currently streaming") ||
+          lower.includes("live stream has ended") ||
+          lower.includes("channel is not currently");
+        if (isNotLive) {
           reject(new Error("NOT_LIVE"));
         } else {
           reject(new Error(errText ? `yt-dlp: ${errText.slice(0, 300)}` : "YTDLP_FAIL"));

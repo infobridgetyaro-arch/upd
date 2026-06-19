@@ -332,6 +332,7 @@ function buildFFmpegArgs(
       "-rw_timeout", "10000000",
       "-thread_queue_size", "4096",
       "-fflags", "+discardcorrupt",
+      "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "-i", inputUrl,
     );
   } else {
