@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update -y -q
           sudo apt-get install -y -q ffmpeg python3 python3-pip
-          pip3 install --quiet --break-system-packages streamlink
+          pip3 install --quiet streamlink
           sudo curl -fsSL \
             https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
             -o /usr/local/bin/yt-dlp
