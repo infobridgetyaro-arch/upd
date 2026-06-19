@@ -102,6 +102,7 @@ interface BroadcastState {
   // QR code overlay
   qrActive: boolean;
   qrUrl: string;
+  qrTitle: string;
   qrSize: number;
   qrPosition: { x: number; y: number };
 }
@@ -170,6 +171,7 @@ let broadcastState: BroadcastState = {
   globalStreamVolume: 100,
   qrActive: false,
   qrUrl: "",
+  qrTitle: "",
   qrSize: 160,
   qrPosition: { x: 88, y: 10 },
 };
@@ -605,6 +607,7 @@ export async function registerBintunetRoutes(
       subChartScale:          broadcastState.subChartScale,
       qrActive:               broadcastState.qrActive,
       qrUrl:                  broadcastState.qrUrl,
+      qrTitle:                broadcastState.qrTitle,
       qrSize:                 broadcastState.qrSize,
       qrPosition:             broadcastState.qrPosition,
     });
@@ -823,7 +826,7 @@ export async function registerBintunetRoutes(
         subsOverlayActive: broadcastState.subsOverlayActive,
         chatBurnActive: broadcastState.chatBurnActive,
         bgGradientActive: broadcastState.bgGradientActive,
-        qrActive: broadcastState.qrActive, qrUrl: broadcastState.qrUrl,
+        qrActive: broadcastState.qrActive, qrUrl: broadcastState.qrUrl, qrTitle: broadcastState.qrTitle,
         guestNameActive: broadcastState.guestNameActive, guestName: broadcastState.guestName,
         globalStreamVolume: broadcastState.globalStreamVolume,
       },
@@ -908,7 +911,7 @@ export async function registerBintunetRoutes(
                 mobileGuestPosition: broadcastState.mobileGuestPosition,
                 bgGradientActive: broadcastState.bgGradientActive, bgGradient1: broadcastState.bgGradient1,
                 bgGradient2: broadcastState.bgGradient2, bgGradientOpacity: broadcastState.bgGradientOpacity,
-                qrActive: broadcastState.qrActive, qrUrl: broadcastState.qrUrl, qrSize: broadcastState.qrSize,
+                qrActive: broadcastState.qrActive, qrUrl: broadcastState.qrUrl, qrTitle: broadcastState.qrTitle, qrSize: broadcastState.qrSize,
                 qrPosition: broadcastState.qrPosition,
               });
               if (act.patch.globalStreamVolume !== undefined) updateStreamVolume(act.patch.globalStreamVolume);

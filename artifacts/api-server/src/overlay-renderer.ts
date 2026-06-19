@@ -114,6 +114,7 @@ export interface OverlayState {
   // ── QR code overlay ───────────────────────────────────────────────────────
   qrActive: boolean;
   qrUrl: string;
+  qrTitle: string;
   qrSize: number;
   qrPosition: OverlayPosition;
 
@@ -188,6 +189,7 @@ export function defaultOverlayState(): OverlayState {
     breakVideoPanY: 50,
     qrActive: false,
     qrUrl: "",
+    qrTitle: "",
     qrSize: 160,
     qrPosition: { x: 88, y: 10 },
   };
@@ -1956,13 +1958,14 @@ export class OverlayRenderer {
     ctx.fillStyle = "rgba(255,255,255,0.12)";
     this.fillTopRoundRect(left, top, totalW, labelH, cornerR);
 
-    // Label: ☕ Buy Me a Coffee
+    // Label: user-defined title (fallback to ☕ Buy Me a Coffee)
+    const labelText = (state.qrTitle && state.qrTitle.trim()) ? state.qrTitle.trim() : "\u2615  Buy Me a Coffee";
     const fontSize = Math.max(11, Math.round(labelH * 0.33));
     ctx.fillStyle = "#fff";
     ctx.font = `800 ${fontSize}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("\u2615  Buy Me a Coffee", 0, top + Math.round(labelH / 2));
+    ctx.fillText(labelText, 0, top + Math.round(labelH / 2));
 
     // White QR panel
     const qrTop = top + labelH;

@@ -101,6 +101,7 @@ interface BroadcastState {
   globalStreamVolume: number;
   qrActive: boolean;
   qrUrl: string;
+  qrTitle: string;
   qrSize: number;
   qrPosition: OverlayPosition;
 }
@@ -850,6 +851,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     globalStreamVolume: 100,
     qrActive: false,
     qrUrl: "",
+    qrTitle: "",
     qrSize: 160,
     qrPosition: { x: 88, y: 10 },
   });
@@ -1813,6 +1815,23 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {activeTab === "qr" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
 
+              {/* Title input */}
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Title</div>
+                <input
+                  type="text"
+                  value={bs.qrTitle}
+                  onChange={(e) => localUpdate({ qrTitle: e.target.value })}
+                  placeholder="Buy me coffee"
+                  style={{
+                    width: "100%", boxSizing: "border-box",
+                    padding: "9px 12px", borderRadius: 8, fontSize: 12,
+                    background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)",
+                    color: "#fff", outline: "none",
+                  }}
+                />
+              </div>
+
               {/* URL input */}
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Destination URL</div>
@@ -1896,7 +1915,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     if (bs.qrActive) {
                       update({ qrActive: false });
                     } else {
-                      update({ qrActive: true, qrUrl: bs.qrUrl, qrSize: bs.qrSize, qrPosition: bs.qrPosition });
+                      update({ qrActive: true, qrUrl: bs.qrUrl, qrTitle: bs.qrTitle, qrSize: bs.qrSize, qrPosition: bs.qrPosition });
                     }
                   }}
                   disabled={!bs.qrUrl && !bs.qrActive}
