@@ -95,7 +95,9 @@ let globalStreamVolume = 100;
 export function updateStreamVolume(vol: number): void {
   globalStreamVolume = Math.max(0, Math.min(100, Math.round(vol)));
   const ids = [...activeStreams.keys()];
-  ids.forEach((streamId) => hardKillAndRestart(streamId, 200));
+  // keepStatus=true so UI stays "streaming" during the brief 100ms FFmpeg restart.
+  // Platform buffers (YouTube: 4-8s, Facebook: 2-4s) absorb the gap invisibly.
+  ids.forEach((streamId) => hardKillAndRestart(streamId, 100, false, true));
 }
 
 interface StreamProcess {
@@ -278,10 +280,11 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     }
   }
 
-  // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter
+  // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter.
+  // keepStatus=true so the UI stays "streaming" — the 100ms gap is absorbed by platform buffers.
   if (currentOverlayState.liveAudioMuted !== prevLiveAudioMuted) {
     const streamIds = [...activeStreams.keys()];
-    streamIds.forEach((id) => hardKillAndRestart(id, 200));
+    streamIds.forEach((id) => hardKillAndRestart(id, 100, false, true));
   }
 
   activeStreams.forEach((proc) => {
@@ -481,22 +484,28 @@ function buildFFmpegArgs(
 
   const srcVol = (stream.muted || liveAudioMuted) ? "0" : (streamVolume / 100).toFixed(4);
 
+  // Mic noise reduction: highpass removes low-frequency rumble, noise gate suppresses
+  // background noise between words. Applied before mixing so it doesn't affect source audio.
+  const micClean = `[5:a]highpass=f=80,agate=threshold=0.015:ratio=8:attack=0.001:release=0.15[_mic]`;
+
   let audioFilter: string;
   if (isLocalCamera) {
     // Local v4l2/avfoundation device has no audio track.
-    // Mix silence fallback (volume-controlled) with mic pipe.
+    // Mix silence fallback (volume-controlled) with cleaned mic pipe.
     audioFilter = [
       `[2:a]volume=${srcVol}[_srcFin]`,
-      `[_srcFin][5:a]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
+      micClean,
+      `[_srcFin][_mic]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
       `[_rawA]aresample=async=1000[_audio]`,
     ].join(";");
   } else {
     // Live source (TikTok / YouTube / RTSP / browser camera / break video) has audio.
-    // Blend source + silence fallback, apply stream volume, then mix in mic pipe.
+    // Blend source + silence fallback, apply stream volume, then mix in cleaned mic pipe.
     audioFilter = [
       `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[_srcRaw]`,
       `[_srcRaw]volume=${srcVol}[_srcFin]`,
-      `[_srcFin][5:a]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
+      micClean,
+      `[_srcFin][_mic]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
       `[_rawA]aresample=async=1000[_audio]`,
     ].join(";");
   }
@@ -677,10 +686,27 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   for (let i = 0; i < frameBytes; i += 4) placeholderPixel.copy(placeholder, i);
   proc.uiRenderer.setExternalFrame(placeholder);
 
-  // No -re flag: frames are produced at video speed (throttled by pipe backpressure).
-  // This ensures the first real frame arrives immediately without a ~1s wait.
-  const decoder = spawn("ffmpeg", [
-    "-stream_loop", "-1",
+  const isHttpSrc = videoPath.startsWith("http://") || videoPath.startsWith("https://");
+
+  // Build decoder args. Use -re to rate-limit to real-time — this prevents the frame
+  // buffer from filling faster than the 10fps renderer can consume, which caused stutters.
+  // Local files loop via -stream_loop -1. HTTP sources are restarted on exit (see below)
+  // because -stream_loop doesn't work reliably on non-seekable HTTP streams.
+  const decoderArgs: string[] = [];
+
+  if (isHttpSrc) {
+    decoderArgs.push(
+      "-reconnect", "1",
+      "-reconnect_streamed", "1",
+      "-reconnect_on_network_error", "1",
+      "-reconnect_delay_max", "5",
+    );
+  } else {
+    decoderArgs.push("-stream_loop", "-1");
+  }
+
+  decoderArgs.push(
+    "-re",
     "-i", videoPath,
     "-vf", `scale=${w}:${h}:force_original_aspect_ratio=decrease,` +
            `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${barColor},format=rgba`,
@@ -689,7 +715,9 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
     "-r", "10",
     "-an",
     "pipe:1",
-  ], { stdio: ["ignore", "pipe", "pipe"] });
+  );
+
+  const decoder = spawn("ffmpeg", decoderArgs, { stdio: ["ignore", "pipe", "pipe"] });
 
   let accumulated = Buffer.alloc(0);
   let firstFrameSent = false;
@@ -700,9 +728,9 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
       // Make a copy so the slice is not tied to a large accumulated buffer
       const frame = Buffer.from(accumulated.subarray(0, frameBytes));
       accumulated = accumulated.subarray(frameBytes);
-      // Cap the buffer: if we're more than 5 frames ahead, drop oldest
-      if (accumulated.length > frameBytes * 5) {
-        accumulated = accumulated.subarray(accumulated.length % frameBytes);
+      // Safety cap: keep at most 20 frames of lookahead (with -re this rarely triggers)
+      if (accumulated.length > frameBytes * 20) {
+        accumulated = accumulated.subarray(accumulated.length - frameBytes * 20);
       }
       proc.uiRenderer?.setExternalFrame(frame);
       if (!firstFrameSent) {
@@ -727,11 +755,26 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   });
 
   decoder.on("exit", (code, signal) => {
-    if (signal !== "SIGKILL") {
-      if (code !== 0 && code !== null) {
-        logger.warn({ streamId, code }, "Break video decoder exited unexpectedly");
-        sendLog(streamId, `Break decoder stopped unexpectedly (exit ${code}) — check file/URL is valid`);
+    if (signal === "SIGKILL") return; // Intentional kill — no action needed
+
+    // HTTP sources don't support -stream_loop; restart on natural end to simulate looping.
+    if (isHttpSrc) {
+      const currentProc = activeStreams.get(streamId);
+      if (currentProc?.breakDecoder === decoder) {
+        logger.info({ streamId }, "Break video HTTP source ended — restarting decoder to loop");
+        setTimeout(() => {
+          const p = activeStreams.get(streamId);
+          if (p?.breakDecoder === decoder) {
+            startBreakDecoder(streamId, videoPath, mode);
+          }
+        }, 200);
       }
+      return;
+    }
+
+    if (code !== 0 && code !== null) {
+      logger.warn({ streamId, code }, "Break video decoder exited unexpectedly");
+      sendLog(streamId, `Break decoder stopped unexpectedly (exit ${code}) — check file/URL is valid`);
     }
   });
 
@@ -1134,10 +1177,9 @@ export function toggleMute(streamId: string, muted: boolean) {
     sendLog(streamId, muted ? "Audio muted (takes effect on next start)" : "Audio unmuted (takes effect on next start)");
     return;
   }
-  sendLog(streamId, muted ? "Muting audio — restarting stream..." : "Unmuting audio — restarting stream...");
-  // Use keepStatus=false so the UI correctly shows "reconnecting" during the restart.
-  // 600 ms gives FFmpeg time to die and the RTMP server time to reset the connection.
-  hardKillAndRestart(streamId, 600, false /* forceNewUrl */, false /* keepStatus */);
+  sendLog(streamId, muted ? "Muting audio..." : "Unmuting audio...");
+  // keepStatus=true so the UI stays "streaming" — the 100ms gap is absorbed by platform buffers.
+  hardKillAndRestart(streamId, 100, false /* forceNewUrl */, true /* keepStatus */);
 }
 
 export function isStreamActive(streamId: string): boolean {
