@@ -57,6 +57,8 @@ interface BroadcastState {
   breakStyle: string;
   breakVideoUrl: string;
   breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
+  breakVideoMuted: boolean;
+  liveAudioMuted: boolean;
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
@@ -401,10 +403,11 @@ function SectionDivider({ label }: { label: string }) {
 // ── Break Panel (inline component) ──────────────────────────────────────────
 
 function BreakPanel({
-  bs, localUpdate, goLive, cancelGoLive, stopOverlay, countdowns,
+  bs, localUpdate, update, goLive, cancelGoLive, stopOverlay, countdowns,
 }: {
   bs: BroadcastState;
   localUpdate: (p: Partial<BroadcastState>) => void;
+  update: (p: Partial<BroadcastState>) => void;
   goLive: (key: string, patch: Partial<BroadcastState>) => void;
   cancelGoLive: (key: string) => void;
   stopOverlay: (patch: Partial<BroadcastState>) => void;
@@ -556,6 +559,38 @@ function BreakPanel({
       <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
         Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning. The live stream is never reconnected — video is composited on top.
       </div>
+      {/* Audio mute controls */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button
+          onClick={() => update({ breakVideoMuted: !bs.breakVideoMuted })}
+          title="Mute / unmute break video audio in the browser display"
+          style={{
+            display: "flex", alignItems: "center", gap: 6,
+            padding: "6px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+            border: `1px solid ${bs.breakVideoMuted ? "rgba(239,68,68,0.5)" : "rgba(255,255,255,0.15)"}`,
+            background: bs.breakVideoMuted ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.05)",
+            color: bs.breakVideoMuted ? "#f87171" : "rgba(255,255,255,0.6)",
+            transition: "all 0.18s ease",
+          }}
+        >
+          {bs.breakVideoMuted ? "🔇" : "🔊"} {bs.breakVideoMuted ? "Video Audio: Muted" : "Video Audio: On"}
+        </button>
+        <button
+          onClick={() => update({ liveAudioMuted: !bs.liveAudioMuted })}
+          title="Mute / unmute live stream audio in the RTMP output (triggers fast restart)"
+          style={{
+            display: "flex", alignItems: "center", gap: 6,
+            padding: "6px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+            border: `1px solid ${bs.liveAudioMuted ? "rgba(239,68,68,0.5)" : "rgba(255,255,255,0.15)"}`,
+            background: bs.liveAudioMuted ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.05)",
+            color: bs.liveAudioMuted ? "#f87171" : "rgba(255,255,255,0.6)",
+            transition: "all 0.18s ease",
+          }}
+        >
+          {bs.liveAudioMuted ? "🔇" : "🔊"} {bs.liveAudioMuted ? "Stream Audio: Muted" : "Stream Audio: On"}
+        </button>
+      </div>
+
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <ToggleButton
           active={bs.breakActive}
@@ -592,7 +627,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     newsPosition: { x: 0, y: 95 },
     adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
     adPosition: { x: 0, y: 0 },
-    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown", breakVideoUrl: "", breakVideoMode: "live-bg",
+    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown", breakVideoUrl: "", breakVideoMode: "live-bg", breakVideoMuted: false, liveAudioMuted: false,
     chatStyle: "TV",
     statsActive: true, statsPosition: { x: 2, y: 2 },
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
@@ -1436,6 +1471,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
             <BreakPanel
               bs={bs}
               localUpdate={localUpdate}
+              update={update}
               goLive={goLive}
               cancelGoLive={cancelGoLive}
               stopOverlay={stopOverlay}

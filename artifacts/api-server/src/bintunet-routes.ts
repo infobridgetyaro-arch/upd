@@ -48,6 +48,8 @@ interface BroadcastState {
   breakStyle: string;
   breakVideoUrl: string;
   breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
+  breakVideoMuted: boolean;
+  liveAudioMuted: boolean;
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
@@ -120,6 +122,8 @@ let broadcastState: BroadcastState = {
   breakStyle: "Countdown",
   breakVideoUrl: "",
   breakVideoMode: "live-bg",
+  breakVideoMuted: false,
+  liveAudioMuted: false,
   chatStyle: "TV",
   statsActive: true,
   statsPosition: { x: 2, y: 2 },
@@ -553,6 +557,8 @@ export async function registerBintunetRoutes(
       breakStyle:             broadcastState.breakStyle,
       breakVideoUrl:          broadcastState.breakVideoUrl,
       breakVideoMode:         broadcastState.breakVideoMode,
+      liveAudioMuted:         broadcastState.liveAudioMuted,
+      breakVideoMuted:        broadcastState.breakVideoMuted,
       statsActive:            broadcastState.statsActive,
       statsPosition:          broadcastState.statsPosition,
       subsOverlayActive:      broadcastState.subsOverlayActive,
@@ -817,6 +823,7 @@ export async function registerBintunetRoutes(
                 adStyle: broadcastState.adStyle, adPosition: broadcastState.adPosition, adScale: broadcastState.adScale, mobileAdPosition: broadcastState.mobileAdPosition,
                 breakActive: broadcastState.breakActive, breakText: broadcastState.breakText,
                 breakStyle: broadcastState.breakStyle, breakVideoUrl: broadcastState.breakVideoUrl,
+                liveAudioMuted: broadcastState.liveAudioMuted, breakVideoMuted: broadcastState.breakVideoMuted,
                 statsActive: broadcastState.statsActive, statsPosition: broadcastState.statsPosition,
                 statsScale: broadcastState.statsScale, mobileStatsPosition: broadcastState.mobileStatsPosition,
                 subsOverlayActive: broadcastState.subsOverlayActive, subsStyle: broadcastState.subsStyle,

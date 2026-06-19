@@ -114,6 +114,10 @@ export interface OverlayState {
   qrUrl: string;
   qrSize: number;
   qrPosition: OverlayPosition;
+
+  // ── Audio mute controls ───────────────────────────────────────────────────
+  liveAudioMuted: boolean;   // mute the live source audio in the RTMP stream
+  breakVideoMuted: boolean;  // mute the break video audio in the browser display
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -174,6 +178,8 @@ export function defaultOverlayState(): OverlayState {
     adScale: 100,
     guestScale: 100,
     subChartScale: 100,
+    liveAudioMuted: false,
+    breakVideoMuted: false,
     breakVideoUrl: "",
     breakVideoMode: "live-bg",
     qrActive: false,

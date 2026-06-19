@@ -198,6 +198,7 @@ function isYouTubeUrl(url: string): boolean {
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const prevBreakActive = currentOverlayState.breakActive;
   const prevBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
+  const prevLiveAudioMuted = currentOverlayState.liveAudioMuted;
 
   currentOverlayState = { ...currentOverlayState, ...patch };
 
@@ -242,6 +243,12 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     logger.info("Break ended — decoders stopped, live source visible again");
   }
 
+  // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter
+  if (currentOverlayState.liveAudioMuted !== prevLiveAudioMuted) {
+    const streamIds = [...activeStreams.keys()];
+    streamIds.forEach((id) => hardKillAndRestart(id, 200));
+  }
+
   activeStreams.forEach((proc) => {
     proc.bgRenderer?.updateState(currentOverlayState);
     proc.uiRenderer?.updateState(currentOverlayState);
@@ -254,6 +261,7 @@ function buildFFmpegArgs(
   outputs: string[],
   sourceType: string,
   streamVolume = 100,
+  liveAudioMuted = false,
 ): string[] {
   const fps = parseInt(stream.fps);
   const isVertical = stream.ratio === "mobile";
@@ -416,7 +424,7 @@ function buildFFmpegArgs(
   //   mic pipe is always present; silence when inactive, real PCM16 when active.
   //   isLocalCamera: source has no audio — silence fallback + mic only.
 
-  const srcVol = stream.muted ? "0" : (streamVolume / 100).toFixed(4);
+  const srcVol = (stream.muted || liveAudioMuted) ? "0" : (streamVolume / 100).toFixed(4);
 
   let audioFilter: string;
   if (isLocalCamera) {
@@ -698,7 +706,7 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       sendLog(streamId, `Output: Facebook`);
     }
 
-    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume);
+    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume, currentOverlayState.liveAudioMuted);
     sendLog(streamId, `Launching FFmpeg (1s GOP, 5s RTMP timeout, stall watchdog active)...`);
 
     // stdio[0] = stdin (pipe:0) — used for browser camera WebM stream

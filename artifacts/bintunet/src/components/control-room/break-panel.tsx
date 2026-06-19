@@ -320,18 +320,21 @@ interface BsBrk {
   breakText: string;
   breakStyle: string;
   breakVideoUrl: string;
+  breakVideoMuted: boolean;
+  liveAudioMuted: boolean;
 }
 
 interface BreakPanelProps {
   bs: BsBrk;
   localUpdate: (patch: Partial<BsBrk>) => void;
+  update: (patch: Partial<BsBrk>) => void;
   goLive: (key: string, patch: Partial<BsBrk>) => void;
   cancelGoLive: (key: string) => void;
   stopOverlay: (patch: Partial<BsBrk>) => void;
   countdowns: Record<string, number>;
 }
 
-export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay, countdowns }: BreakPanelProps) {
+export function BreakPanel({ bs, localUpdate, update, goLive, cancelGoLive, stopOverlay, countdowns }: BreakPanelProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -484,6 +487,38 @@ export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay,
       </div>
 
       <div>{renderPreview()}</div>
+
+      {/* Audio mute controls */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button
+          onClick={() => update({ breakVideoMuted: !bs.breakVideoMuted })}
+          title="Mute / unmute break video audio in the browser display"
+          style={{
+            display: "flex", alignItems: "center", gap: 6,
+            padding: "6px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+            border: `1px solid ${bs.breakVideoMuted ? "rgba(239,68,68,0.5)" : "rgba(255,255,255,0.15)"}`,
+            background: bs.breakVideoMuted ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.06)",
+            color: bs.breakVideoMuted ? "#fca5a5" : "rgba(255,255,255,0.6)",
+            transition: "all 0.2s ease",
+          }}
+        >
+          {bs.breakVideoMuted ? "🔇" : "🔊"} {bs.breakVideoMuted ? "Video Audio: Muted" : "Video Audio: On"}
+        </button>
+        <button
+          onClick={() => update({ liveAudioMuted: !bs.liveAudioMuted })}
+          title="Mute / unmute live stream audio in the RTMP output (triggers fast restart)"
+          style={{
+            display: "flex", alignItems: "center", gap: 6,
+            padding: "6px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+            border: `1px solid ${bs.liveAudioMuted ? "rgba(239,68,68,0.5)" : "rgba(255,255,255,0.15)"}`,
+            background: bs.liveAudioMuted ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.06)",
+            color: bs.liveAudioMuted ? "#fca5a5" : "rgba(255,255,255,0.6)",
+            transition: "all 0.2s ease",
+          }}
+        >
+          {bs.liveAudioMuted ? "🔇" : "🔊"} {bs.liveAudioMuted ? "Live Audio: Muted" : "Live Audio: On"}
+        </button>
+      </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         {!isActive && countdown === undefined && (

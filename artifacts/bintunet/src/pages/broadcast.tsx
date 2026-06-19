@@ -17,6 +17,8 @@ interface BroadcastState {
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
+  breakVideoUrl: string;
+  breakVideoMuted: boolean;
   chatStyle: string;
   chatBurnActive: boolean;
   chatBurnPosition: OverlayPosition;
@@ -720,7 +722,7 @@ function StripAd({ text, isMobile }: { text: string; isMobile?: boolean }) {
 
 /* ─── Break overlays ─── */
 
-function CountdownBreak({ text, style: bStyle }: { text: string; style: string }) {
+function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean }) {
   const [secs, setSecs] = useState(300);
   useEffect(() => {
     const t = setInterval(() => setSecs((v) => (v > 0 ? v - 1 : 0)), 1000);
@@ -728,6 +730,36 @@ function CountdownBreak({ text, style: bStyle }: { text: string; style: string }
   }, []);
   const m = Math.floor(secs / 60);
   const s = secs % 60;
+
+  if (bStyle === "Video" || bStyle === "Video Play") {
+    if (!videoUrl) {
+      return (
+        <div style={{
+          position: "fixed", inset: 0, zIndex: 50, background: "#000",
+          display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+          animation: "fade-in 0.5s ease",
+        }}>
+          <div style={{ fontSize: 52, marginBottom: 16 }}>▶</div>
+          <div style={{ color: "rgba(255,255,255,0.45)", fontSize: 14, letterSpacing: "0.05em" }}>No break video uploaded yet</div>
+          <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
+        </div>
+      );
+    }
+    return (
+      <div style={{ position: "fixed", inset: 0, zIndex: 50, background: "#000", animation: "fade-in 0.5s ease" }}>
+        <video
+          key={videoUrl}
+          src={videoUrl}
+          autoPlay
+          loop
+          muted={!!videoMuted}
+          playsInline
+          style={{ width: "100%", height: "100%", objectFit: "contain" }}
+        />
+        <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
+      </div>
+    );
+  }
 
   if (bStyle === "Neon") {
     return (
@@ -1116,7 +1148,7 @@ export default function BroadcastPage() {
 
       {/* Break overlay — highest priority */}
       {state?.breakActive && (
-        <CountdownBreak text={state.breakText} style={state.breakStyle} />
+        <CountdownBreak text={state.breakText} style={state.breakStyle} videoUrl={state.breakVideoUrl} videoMuted={state.breakVideoMuted} />
       )}
 
       {/* Watermark */}
