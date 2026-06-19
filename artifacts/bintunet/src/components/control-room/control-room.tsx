@@ -400,6 +400,96 @@ function SectionDivider({ label }: { label: string }) {
   );
 }
 
+// ── TikTok Cookies Section ──────────────────────────────────────────────────
+
+function TikTokCookiesSection() {
+  const [configured, setConfigured] = React.useState<boolean | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const fileRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    fetch("/api/settings/tiktok-cookies")
+      .then((r) => r.json())
+      .then((d) => setConfigured(d.configured))
+      .catch(() => setConfigured(false));
+  }, []);
+
+  const upload = async (file: File) => {
+    setLoading(true);
+    const fd = new FormData();
+    fd.append("cookies", file);
+    try {
+      const r = await fetch("/api/settings/tiktok-cookies", { method: "POST", body: fd });
+      if (r.ok) setConfigured(true);
+    } finally {
+      setLoading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const remove = async () => {
+    setLoading(true);
+    try {
+      await fetch("/api/settings/tiktok-cookies", { method: "DELETE" });
+      setConfigured(false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <SectionDivider label="TikTok Cookies (streamlink / yt-dlp)" />
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+        Upload a <code style={{ color: "rgba(255,255,255,0.55)" }}>cookies.txt</code> (Netscape format) from
+        tiktok.com to bypass bot detection when pulling TikTok live streams.
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{
+          display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 6, fontSize: 11, fontWeight: 600,
+          background: configured ? "rgba(34,197,94,0.12)" : "rgba(255,255,255,0.06)",
+          border: `1px solid ${configured ? "rgba(34,197,94,0.35)" : "rgba(255,255,255,0.12)"}`,
+          color: configured ? "#4ade80" : "rgba(255,255,255,0.4)",
+        }}>
+          <span>{configured ? "✓" : "○"}</span>
+          <span>{configured === null ? "Checking..." : configured ? "TikTok cookies set" : "No cookies"}</span>
+        </div>
+        <button
+          disabled={loading}
+          onClick={() => fileRef.current?.click()}
+          style={{
+            padding: "4px 12px", borderRadius: 7, fontSize: 11, fontWeight: 600, cursor: "pointer",
+            background: "rgba(239,68,68,0.10)", border: "1px solid rgba(239,68,68,0.30)",
+            color: "#f87171", opacity: loading ? 0.5 : 1,
+          }}
+        >
+          {loading ? "Uploading…" : configured ? "Replace cookies.txt" : "Upload cookies.txt"}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".txt,text/plain"
+          style={{ display: "none" }}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); }}
+        />
+        {configured && (
+          <button
+            disabled={loading}
+            onClick={remove}
+            style={{
+              padding: "4px 10px", borderRadius: 7, fontSize: 11, fontWeight: 600, cursor: "pointer",
+              background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.25)",
+              color: "#f87171", opacity: loading ? 0.5 : 1,
+            }}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── YouTube Cookies Section ──────────────────────────────────────────────────
 // Allows uploading a Netscape-format cookies.txt so yt-dlp can bypass YouTube
 // bot detection when resolving break video or YouTube source URLs.
@@ -1198,12 +1288,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   styles={CHAT_STYLES}
                   current={bs.chatStyle}
                   accent="#34d399"
-                  onSelect={(s) => update({ chatStyle: s })}
+                  onSelect={(s) => localUpdate({ chatStyle: s })}
                 />
               </div>
               <div style={{ padding: "12px 16px", borderRadius: 10, background: "rgba(52,211,153,0.07)", border: "1px solid rgba(52,211,153,0.2)" }}>
                 <div style={{ fontSize: 11, color: "#34d399", fontWeight: 700, marginBottom: 4 }}>
-                  {bs.chatStyle} — Stage Active
+                  {bs.chatStyle} — Staged
                 </div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", lineHeight: 1.5 }}>
                   {bs.chatStyle === "TV" && "Messages slide in from the right with a professional TV lower-third look."}
@@ -1214,6 +1304,16 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   {bs.chatStyle === "Toast" && "Notification toasts stacking from the right, newest on top."}
                 </div>
               </div>
+              <button
+                onClick={() => update({ chatStyle: bs.chatStyle })}
+                style={{
+                  alignSelf: "flex-start", padding: "6px 18px", borderRadius: 8, fontSize: 11, fontWeight: 700,
+                  cursor: "pointer", border: "1px solid rgba(52,211,153,0.45)",
+                  background: "rgba(52,211,153,0.12)", color: "#34d399",
+                }}
+              >
+                Apply Style to Stage
+              </button>
 
               <SectionDivider label="Burn chat into stream" />
 
@@ -1849,17 +1949,27 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       setBs((prev) => ({ ...prev, globalStreamVolume: v }));
-                      if (volDebRef.current) clearTimeout(volDebRef.current);
-                      volDebRef.current = setTimeout(() => update({ globalStreamVolume: v }), 900);
+                      // No auto-push — avoids restarting the stream while dragging
                     }}
                     style={{ flex: 1, accentColor: "#a78bfa", cursor: "pointer" }}
                   />
                   <span style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", width: 38, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                     {bs.globalStreamVolume}%
                   </span>
+                  <button
+                    onClick={() => update({ globalStreamVolume: bs.globalStreamVolume })}
+                    title="Apply volume to all active streams (triggers a brief ~200ms fast-restart)"
+                    style={{
+                      padding: "4px 12px", borderRadius: 7, fontSize: 11, fontWeight: 700, cursor: "pointer",
+                      border: "1px solid rgba(167,139,250,0.4)", background: "rgba(167,139,250,0.12)", color: "#a78bfa",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Apply
+                  </button>
                 </div>
                 <div style={{ fontSize: 10, color: "rgba(255,255,255,0.28)", marginTop: 4, lineHeight: 1.5 }}>
-                  Adjusts source audio volume for all active streams. Change triggers a ~200 ms restart (hidden by platform buffers).
+                  Drag to preview level, then tap <strong style={{ color: "rgba(167,139,250,0.7)" }}>Apply</strong> to push to active streams (brief fast-restart).
                 </div>
               </div>
 
@@ -1963,6 +2073,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(16,185,129,0.05)", border: "1px solid rgba(16,185,129,0.1)", fontSize: 11, color: "rgba(255,255,255,0.35)", lineHeight: 1.6 }}>
                 Your browser mic streams directly into all active broadcasts via WebSocket → PCM16 → FFmpeg. No stream restart needed to toggle on/off.
               </div>
+
+              {/* TikTok Cookies */}
+              <TikTokCookiesSection />
+
             </div>
           )}
 

@@ -1,5 +1,7 @@
 import { spawn } from "child_process";
 import { logger } from "./lib/logger";
+import fs from "fs";
+import path from "path";
 
 export interface TikTokStreamInfo {
   roomId: string;
@@ -11,6 +13,22 @@ export interface TikTokStreamInfo {
 
 const TIKTOK_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/** Returns --cookies args for yt-dlp if a tiktok-cookies.txt has been uploaded */
+function getTikTokYtdlpCookiesArgs(): string[] {
+  const p = path.join(process.cwd(), "tiktok-cookies.txt");
+  return fs.existsSync(p) ? ["--cookies", p] : [];
+}
+
+/** Returns --http-cookie-jar arg for streamlink if a tiktok-cookies.txt has been uploaded */
+function getTikTokStreamlinkCookiesArgs(): string[] {
+  const p = path.join(process.cwd(), "tiktok-cookies.txt");
+  return fs.existsSync(p) ? ["--http-cookie-jar", p] : [];
+}
+
+export function getTikTokCookiesConfigured(): boolean {
+  return fs.existsSync(path.join(process.cwd(), "tiktok-cookies.txt"));
+}
 
 function qualityArg(quality: string): string {
   if (quality === "720p") return "720p,best";
@@ -26,6 +44,7 @@ function streamlinkGetUrl(username: string, quality: string): Promise<string> {
       "--http-header", "Referer=https://www.tiktok.com/",
       "--http-header", "Accept-Language=en-US,en;q=0.9",
       "--http-timeout", "20",
+      ...getTikTokStreamlinkCookiesArgs(),
       `https://www.tiktok.com/@${username}/live`,
       qualityArg(quality),
     ]);
@@ -71,6 +90,7 @@ function ytdlpGetUrl(username: string): Promise<string> {
       "--no-warnings",
       "--quiet",
       "-f", "best",
+      ...getTikTokYtdlpCookiesArgs(),
       `https://www.tiktok.com/@${username}/live`,
     ]);
 

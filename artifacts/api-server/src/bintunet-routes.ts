@@ -660,6 +660,35 @@ export async function registerBintunetRoutes(
     res.json({ ok: true, message: "Cookies removed" });
   });
 
+  // ── TikTok Cookies management ──────────────────────────────────────────────
+  // Separate cookies.txt for TikTok (tiktok.com domain cookies).
+  // Used by streamlink (--http-cookie-jar) and yt-dlp (--cookies).
+  const tikTokCookiesUpload = multer({ dest: uploadDir });
+  const tikTokCookiesPath = path.join(process.cwd(), "tiktok-cookies.txt");
+
+  app.get("/api/settings/tiktok-cookies", requireAuth, (_req: Request, res: Response): void => {
+    res.json({ configured: fs.existsSync(tikTokCookiesPath) });
+  });
+
+  app.post(
+    "/api/settings/tiktok-cookies",
+    requireAuth,
+    tikTokCookiesUpload.single("cookies"),
+    (req: Request, res: Response): void => {
+      if (!req.file) {
+        res.status(400).json({ message: "No cookies file provided" });
+        return;
+      }
+      fs.renameSync(req.file.path, tikTokCookiesPath);
+      res.json({ ok: true, message: "TikTok cookies saved" });
+    }
+  );
+
+  app.delete("/api/settings/tiktok-cookies", requireAuth, (_req: Request, res: Response): void => {
+    if (fs.existsSync(tikTokCookiesPath)) fs.unlinkSync(tikTokCookiesPath);
+    res.json({ ok: true, message: "TikTok cookies removed" });
+  });
+
   // Use noServer:true for all WebSocket servers and route upgrades manually.
   // If multiple WebSocketServer instances share the same httpServer via the
   // `server` option, the ws library calls abortHandshake() when a path
