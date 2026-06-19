@@ -49,6 +49,8 @@ interface BroadcastState {
   breakVideoUrl: string;
   breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
   breakVideoMuted: boolean;
+  breakVideoPanX: number;
+  breakVideoPanY: number;
   liveAudioMuted: boolean;
   chatStyle: string;
   statsActive: boolean;
@@ -123,6 +125,8 @@ let broadcastState: BroadcastState = {
   breakVideoUrl: "",
   breakVideoMode: "live-bg",
   breakVideoMuted: false,
+  breakVideoPanX: 50,
+  breakVideoPanY: 50,
   liveAudioMuted: false,
   chatStyle: "TV",
   statsActive: true,
@@ -557,6 +561,8 @@ export async function registerBintunetRoutes(
       breakStyle:             broadcastState.breakStyle,
       breakVideoUrl:          broadcastState.breakVideoUrl,
       breakVideoMode:         broadcastState.breakVideoMode,
+      breakVideoPanX:         broadcastState.breakVideoPanX,
+      breakVideoPanY:         broadcastState.breakVideoPanY,
       liveAudioMuted:         broadcastState.liveAudioMuted,
       breakVideoMuted:        broadcastState.breakVideoMuted,
       statsActive:            broadcastState.statsActive,

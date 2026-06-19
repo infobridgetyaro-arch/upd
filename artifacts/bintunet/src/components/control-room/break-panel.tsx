@@ -339,6 +339,8 @@ interface BsBrk {
   breakVideoUrl: string;
   breakVideoMuted: boolean;
   liveAudioMuted: boolean;
+  breakVideoPanX?: number;
+  breakVideoPanY?: number;
 }
 
 interface BreakPanelProps {
@@ -520,6 +522,35 @@ export function BreakPanel({ bs, localUpdate, update, goLive, cancelGoLive, stop
       </div>
 
       <div>{renderPreview()}</div>
+
+      {/* XY pan controls — only for Video style */}
+      {currentStyle === "Video" && (
+        <div>
+          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Video Position (Pan)</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>Horizontal</span>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", fontFamily: "monospace" }}>{bs.breakVideoPanX ?? 50}%</span>
+              </div>
+              <input type="range" min="0" max="100" value={bs.breakVideoPanX ?? 50}
+                onChange={(e) => update({ breakVideoPanX: Number(e.target.value) })}
+                style={{ width: "100%", accentColor: "#f59e0b" }}
+              />
+            </div>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>Vertical</span>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", fontFamily: "monospace" }}>{bs.breakVideoPanY ?? 50}%</span>
+              </div>
+              <input type="range" min="0" max="100" value={bs.breakVideoPanY ?? 50}
+                onChange={(e) => update({ breakVideoPanY: Number(e.target.value) })}
+                style={{ width: "100%", accentColor: "#f59e0b" }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Audio mute controls */}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

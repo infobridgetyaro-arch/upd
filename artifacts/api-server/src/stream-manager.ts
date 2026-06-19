@@ -71,6 +71,61 @@ export function feedMicAudio(pcm: Buffer): void {
   activeMicPipes.forEach((p) => p.feed(pcm));
 }
 
+// ── VolumeControlPipe ──────────────────────────────────────────────────────────
+// Maintains a continuous f32le stereo 44100 Hz audio stream to FFmpeg pipe:6.
+// All samples equal `gain` (0.0 = silence / muted, 1.0 = full pass-through).
+// FFmpeg's `amultiply` filter multiplies source audio sample-by-sample by this
+// signal — allowing real-time volume/mute control with ZERO stream reconnection.
+class VolumeControlPipe {
+  private gain: number;
+  private intervalId: NodeJS.Timeout | null = null;
+
+  // 50 ms of stereo f32le at 44100 Hz = 2205 frames × 2 ch × 4 bytes = 17640 bytes
+  static readonly INTERVAL_MS = 50;
+  static readonly CHUNK_FRAMES = Math.floor(44100 * 0.05);
+  static readonly CHUNK_BYTES = VolumeControlPipe.CHUNK_FRAMES * 2 * 4;
+
+  constructor(initialGain: number) {
+    this.gain = Math.max(0, Math.min(1, initialGain));
+  }
+
+  setGain(g: number) {
+    this.gain = Math.max(0, Math.min(1, g));
+  }
+
+  startWritingTo(dest: NodeJS.WritableStream) {
+    const frames = VolumeControlPipe.CHUNK_FRAMES;
+    const chunkBytes = VolumeControlPipe.CHUNK_BYTES;
+    this.intervalId = setInterval(() => {
+      if (!(dest as any).writable) return;
+      const buf = Buffer.allocUnsafe(chunkBytes);
+      const g = this.gain;
+      for (let i = 0; i < frames * 2; i++) {
+        buf.writeFloatLE(g, i * 4);
+      }
+      try { (dest as any).write(buf); } catch {}
+    }, VolumeControlPipe.INTERVAL_MS);
+  }
+
+  stop() {
+    if (this.intervalId) { clearInterval(this.intervalId); this.intervalId = null; }
+  }
+}
+
+function computeGain(streamMuted: boolean, liveAudioMuted: boolean, vol: number): number {
+  if (streamMuted || liveAudioMuted) return 0;
+  return Math.max(0, Math.min(1, vol / 100));
+}
+
+function updateAllVolumeGains(): void {
+  activeStreams.forEach((proc, streamId) => {
+    if (!proc.volumePipe) return;
+    const stream = storage.getStream(streamId);
+    const gain = computeGain(stream?.muted ?? false, currentOverlayState.liveAudioMuted, globalStreamVolume);
+    proc.volumePipe.setGain(gain);
+  });
+}
+
 // Browser camera streams — tracks which streams use __browser__ as camera input
 export const browserCameraStreams = new Set<string>();
 
@@ -90,14 +145,11 @@ export function writeToBrowserCamera(streamId: string, data: Buffer): boolean {
   try { (pipe as any).write(data); return true; } catch { return false; }
 }
 
-// Global stream source volume (0–100). Changing it fast-restarts all active streams.
+// Global stream source volume (0–100). Controlled live via VolumeControlPipe — no restart.
 let globalStreamVolume = 100;
 export function updateStreamVolume(vol: number): void {
   globalStreamVolume = Math.max(0, Math.min(100, Math.round(vol)));
-  const ids = [...activeStreams.keys()];
-  // keepStatus=true so UI stays "streaming" during the brief 100ms FFmpeg restart.
-  // Platform buffers (YouTube: 4-8s, Facebook: 2-4s) absorb the gap invisibly.
-  ids.forEach((streamId) => hardKillAndRestart(streamId, 100, false, true));
+  updateAllVolumeGains();
 }
 
 interface StreamProcess {
@@ -105,6 +157,7 @@ interface StreamProcess {
   bgRenderer?: OverlayRenderer;
   uiRenderer?: OverlayRenderer;
   micPipe?: MicAudioPipe;
+  volumePipe?: VolumeControlPipe; // f32le gain signal to FFmpeg pipe:6 (no-restart volume/mute)
   breakDecoder?: ChildProcess;   // secondary FFmpeg decoding break video → pipe:4 RGBA frames
   muted: boolean;
   autoRestart: boolean;
@@ -217,7 +270,7 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   // Glass, etc.) render exclusively via the canvas — starting the decoder for them
   // would override their canvas frames with the external frame buffer.
   const nowBreakStyle = currentOverlayState.breakStyle;
-  const isVideoPlayStyle = nowBreakStyle === "Video Play";
+  const isVideoPlayStyle = nowBreakStyle === "Video Play" || nowBreakStyle === "Video";
 
   const breakVideoChanged =
     isVideoPlayStyle &&
@@ -231,8 +284,10 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     const isHTTP = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
 
     const startDecoderOnAll = (resolvedUrl: string) => {
+      const px = currentOverlayState.breakVideoPanX ?? 50;
+      const py = currentOverlayState.breakVideoPanY ?? 50;
       streamIds.forEach((id) => {
-        if (activeStreams.has(id)) startBreakDecoder(id, resolvedUrl, mode);
+        if (activeStreams.has(id)) startBreakDecoder(id, resolvedUrl, mode, px, py);
       });
     };
 
@@ -241,10 +296,12 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
 
       const applyVideo = (pathOrUrl: string) => {
         if (currentOverlayState.breakActive && currentOverlayState.breakVideoUrl === ytUrl) {
+          const px = currentOverlayState.breakVideoPanX ?? 50;
+          const py = currentOverlayState.breakVideoPanY ?? 50;
           logger.info({ pathOrUrl }, "Break video: ready, starting decoder");
           streamIds.forEach((id) => sendLog(id, `Break video: starting playback`));
           streamIds.forEach((id) => {
-            if (activeStreams.has(id)) startBreakDecoder(id, pathOrUrl, mode);
+            if (activeStreams.has(id)) startBreakDecoder(id, pathOrUrl, mode, px, py);
           });
         } else {
           logger.info({ pathOrUrl }, "Break video: ready but break no longer active — skipping");
@@ -308,11 +365,9 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     }
   }
 
-  // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter.
-  // keepStatus=true so the UI stays "streaming" — the 100ms gap is absorbed by platform buffers.
+  // When liveAudioMuted changes, update all VolumeControlPipes instantly — no reconnection.
   if (currentOverlayState.liveAudioMuted !== prevLiveAudioMuted) {
-    const streamIds = [...activeStreams.keys()];
-    streamIds.forEach((id) => hardKillAndRestart(id, 100, false, true));
+    updateAllVolumeGains();
   }
 
   activeStreams.forEach((proc) => {
@@ -326,14 +381,13 @@ function buildFFmpegArgs(
   inputUrl: string,
   outputs: string[],
   sourceType: string,
-  streamVolume = 100,
-  liveAudioMuted = false,
 ): string[] {
   const fps = parseInt(stream.fps);
   const isVertical = stream.ratio === "mobile";
+  const isHDQuality = stream.quality === "best" || stream.quality === "720p";
 
-  const scaleW = isVertical ? 480 : 854;
-  const scaleH = isVertical ? 854 : 480;
+  const scaleW = isVertical ? (isHDQuality ? 720 : 480) : (isHDQuality ? 1280 : 854);
+  const scaleH = isVertical ? (isHDQuality ? 1280 : 854) : (isHDQuality ? 720 : 480);
 
   // ── Bitrate ladder ────────────────────────────────────────────────────────
   // bufsize must be 2× maxrate for stable CBR — too small causes YouTube
@@ -343,9 +397,9 @@ function buildFFmpegArgs(
   let bufsize = "2400k";
 
   if (stream.quality === "best") {
-    bitrate = "3000k"; maxrate = "3000k"; bufsize = "6000k";
+    bitrate = "4500k"; maxrate = "4500k"; bufsize = "9000k";
   } else if (stream.quality === "720p") {
-    bitrate = "2000k"; maxrate = "2000k"; bufsize = "4000k";
+    bitrate = "2500k"; maxrate = "2500k"; bufsize = "5000k";
   } else {
     bitrate = "1200k"; maxrate = "1200k"; bufsize = "2400k";
   }
@@ -493,6 +547,18 @@ function buildFFmpegArgs(
     "-i", "pipe:5",
   );
 
+  // ── Input 6: volume control signal — f32le stereo 44100 Hz via pipe:6 ────
+  // VolumeControlPipe writes constant-amplitude samples (0.0 = muted, 1.0 = full).
+  // amultiply in the filter graph multiplies source audio sample-by-sample by this
+  // signal, enabling real-time volume/mute with ZERO stream reconnection.
+  args.push(
+    "-f", "f32le",
+    "-ar", "44100",
+    "-ac", "2",
+    "-thread_queue_size", "512",
+    "-i", "pipe:6",
+  );
+
   args.push(
     "-threads", "2",
     "-max_muxing_queue_size", "1024",
@@ -512,28 +578,29 @@ function buildFFmpegArgs(
   //   mic pipe is always present; silence when inactive, real PCM16 when active.
   //   isLocalCamera: source has no audio — silence fallback + mic only.
 
-  const srcVol = (stream.muted || liveAudioMuted) ? "0" : (streamVolume / 100).toFixed(4);
-
   // Mic noise reduction: highpass removes low-frequency rumble, noise gate suppresses
   // background noise between words. Applied before mixing so it doesn't affect source audio.
   const micClean = `[5:a]highpass=f=80,agate=threshold=0.015:ratio=8:attack=0.01:release=0.15[_mic]`;
 
+  // Volume is controlled dynamically via VolumeControlPipe on pipe:6 — no restart needed.
+  // [6:a] is a constant-amplitude f32le stereo signal; amultiply scales source audio by it.
   let audioFilter: string;
   if (isLocalCamera) {
-    // Local v4l2/avfoundation device has no audio track.
-    // Mix silence fallback (volume-controlled) with cleaned mic pipe.
+    // Local v4l2/avfoundation device has no audio track — silence fallback + mic only.
     audioFilter = [
-      `[2:a]volume=${srcVol}[_srcFin]`,
+      `[6:a]aformat=sample_fmts=fltp:channel_layouts=stereo[_vol]`,
+      `[2:a][_vol]amultiply[_srcFin]`,
       micClean,
       `[_srcFin][_mic]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
       `[_rawA]aresample=async=1000[_audio]`,
     ].join(";");
   } else {
     // Live source (TikTok / YouTube / RTSP / browser camera / break video) has audio.
-    // Blend source + silence fallback, apply stream volume, then mix in cleaned mic pipe.
+    // Blend source + silence fallback, multiply by volume pipe, then mix in cleaned mic.
     audioFilter = [
       `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[_srcRaw]`,
-      `[_srcRaw]volume=${srcVol}[_srcFin]`,
+      `[6:a]aformat=sample_fmts=fltp:channel_layouts=stereo[_vol]`,
+      `[_srcRaw][_vol]amultiply[_srcFin]`,
       micClean,
       `[_srcFin][_mic]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
       `[_rawA]aresample=async=1000[_audio]`,
@@ -560,7 +627,7 @@ function buildFFmpegArgs(
 
   args.push(
     "-c:v", "libx264",
-    "-preset", "veryfast",
+    "-preset", stream.quality === "best" ? "fast" : "veryfast",
     "-tune", "zerolatency",
     "-b:v", bitrate,
     "-minrate", bitrate,
@@ -667,6 +734,9 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
     proc.micPipe.stop();
     activeMicPipes.delete(proc.micPipe);
   }
+  if (proc.volumePipe) {
+    proc.volumePipe.stop();
+  }
   if (proc.breakDecoder) {
     try { proc.breakDecoder.kill("SIGKILL"); } catch {}
     proc.breakDecoder = undefined;
@@ -682,7 +752,7 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
 //
 // The break video is letterboxed (scale=decrease + pad) with transparent bars so the
 // gradient background (pipe:3) shows through the empty areas around the video.
-function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg") {
+function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg", panX = 50, panY = 50) {
   const proc = activeStreams.get(streamId);
   if (!proc?.uiRenderer) {
     logger.warn({ streamId }, "startBreakDecoder: no active stream or uiRenderer found");
@@ -692,8 +762,9 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
 
   const stream = storage.getStream(streamId);
   const isVertical = stream?.ratio === "mobile";
-  const w = isVertical ? 480 : 854;
-  const h = isVertical ? 854 : 480;
+  const isHDQuality = stream?.quality === "best" || stream?.quality === "720p";
+  const w = isVertical ? (isHDQuality ? 720 : 480) : (isHDQuality ? 1280 : 854);
+  const h = isVertical ? (isHDQuality ? 1280 : 854) : (isHDQuality ? 720 : 480);
   const frameBytes = w * h * 4;
 
   // Stop any existing decoder first
@@ -738,8 +809,9 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   decoderArgs.push(
     "-re",
     "-i", videoPath,
-    "-vf", `scale=${w}:${h}:force_original_aspect_ratio=decrease,` +
-           `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${barColor},format=rgba`,
+    "-vf", `scale=${w}:${h}:force_original_aspect_ratio=increase,` +
+           `crop=${w}:${h}:(iw-${w})*${panX}/100*(iw>${w}):(ih-${h})*${panY}/100*(ih>${h}),` +
+           `format=rgba`,
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
     "-r", "10",
@@ -884,7 +956,7 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       sendLog(streamId, `Output: Facebook`);
     }
 
-    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume, currentOverlayState.liveAudioMuted);
+    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType);
     sendLog(streamId, `Launching FFmpeg (1s GOP, 5s RTMP timeout, stall watchdog active)...`);
 
     // stdio[0] = stdin (pipe:0) — used for browser camera WebM stream
@@ -892,13 +964,14 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
     // stdio[4] = pipe:4 — UI overlay RGBA
     // stdio[5] = pipe:5 — browser mic PCM16 mono 44100 Hz
     const ffmpegProc = spawn("ffmpeg", ffmpegArgs, {
-      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
 
     const isVertical = stream.ratio === "mobile";
-    const overlayW = isVertical ? 480 : 854;
-    const overlayH = isVertical ? 854 : 480;
+    const isHDQuality = stream.quality === "best" || stream.quality === "720p";
+    const overlayW = isVertical ? (isHDQuality ? 720 : 480) : (isHDQuality ? 1280 : 854);
+    const overlayH = isVertical ? (isHDQuality ? 1280 : 854) : (isHDQuality ? 720 : 480);
 
     const bgRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "bg");
     const uiRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "ui");
@@ -918,6 +991,11 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
     const micPipe = new MicAudioPipe();
     activeMicPipes.add(micPipe);
     micPipe.startWritingTo(micPipe5);
+
+    const volPipe6 = stdioArr[6] as NodeJS.WritableStream;
+    volPipe6.on("error", () => {});
+    const volumePipe = new VolumeControlPipe(computeGain(stream.muted ?? false, currentOverlayState.liveAudioMuted, globalStreamVolume));
+    volumePipe.startWritingTo(volPipe6);
 
     // Browser camera: register stdin as the writable camera pipe
     if (inputUrl === "__browser__") {
@@ -1071,6 +1149,7 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       bgRenderer,
       uiRenderer,
       micPipe,
+      volumePipe,
       muted: stream.muted,
       autoRestart: stream.autoRestart,
       watchdog,

@@ -108,6 +108,8 @@ export interface OverlayState {
   // ── Break video ──────────────────────────────────────────────────────────
   breakVideoUrl: string;
   breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
+  breakVideoPanX: number;   // 0–100; 50 = centred horizontally
+  breakVideoPanY: number;   // 0–100; 50 = centred vertically
 
   // ── QR code overlay ───────────────────────────────────────────────────────
   qrActive: boolean;
@@ -182,6 +184,8 @@ export function defaultOverlayState(): OverlayState {
     breakVideoMuted: false,
     breakVideoUrl: "",
     breakVideoMode: "live-bg",
+    breakVideoPanX: 50,
+    breakVideoPanY: 50,
     qrActive: false,
     qrUrl: "",
     qrSize: 160,

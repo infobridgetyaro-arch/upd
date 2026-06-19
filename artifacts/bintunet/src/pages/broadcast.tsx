@@ -20,6 +20,8 @@ interface BroadcastState {
   breakVideoUrl: string;
   breakVideoMuted: boolean;
   breakVideoMode: string;
+  breakVideoPanX: number;
+  breakVideoPanY: number;
   liveAudioMuted: boolean;
   bgGradient1: string;
   bgGradient2: string;
@@ -745,7 +747,7 @@ function getYouTubeEmbedUrl(url: string): string | null {
   return id ? `https://www.youtube.com/embed/${id}` : null;
 }
 
-function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, bgGradient1, bgGradient2 }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean; videoMode?: string; bgGradient1?: string; bgGradient2?: string }) {
+function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, bgGradient1, bgGradient2, panX = 50, panY = 50 }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean; videoMode?: string; bgGradient1?: string; bgGradient2?: string; panX?: number; panY?: number }) {
   const [secs, setSecs] = useState(300);
   useEffect(() => {
     const t = setInterval(() => setSecs((v) => (v > 0 ? v - 1 : 0)), 1000);
@@ -782,13 +784,21 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, 
     if (youtubeEmbedUrl) {
       const embedSrc = `${youtubeEmbedUrl}?autoplay=1&loop=1&playlist=${getYouTubeVideoId(videoUrl)}&mute=${videoMuted ? 1 : 0}&controls=0&modestbranding=1&rel=0`;
       return (
-        <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, animation: "fade-in 0.5s ease" }}>
+        <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, overflow: "hidden", animation: "fade-in 0.5s ease" }}>
           <iframe
             key={videoUrl}
             src={embedSrc}
             allow="autoplay; encrypted-media"
             allowFullScreen
-            style={{ width: "100%", height: "100%", border: "none", display: "block" }}
+            style={{
+              position: "absolute",
+              width: "120%",
+              height: "120%",
+              left: `${-panX * 0.2}%`,
+              top: `${-panY * 0.2}%`,
+              border: "none",
+              display: "block",
+            }}
           />
           <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
         </div>
@@ -804,7 +814,7 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, 
           loop
           muted={!!videoMuted}
           playsInline
-          style={{ width: "100%", height: "100%", objectFit: "contain", background: "transparent", display: "block" }}
+          style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: `${panX}% ${panY}%`, background: "transparent", display: "block" }}
         />
         <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
       </div>
@@ -1198,7 +1208,7 @@ export default function BroadcastPage() {
 
       {/* Break overlay — highest priority */}
       {state?.breakActive && (
-        <CountdownBreak text={state.breakText} style={state.breakStyle} videoUrl={state.breakVideoUrl} videoMuted={state.breakVideoMuted} videoMode={state.breakVideoMode} bgGradient1={state.bgGradient1} bgGradient2={state.bgGradient2} />
+        <CountdownBreak text={state.breakText} style={state.breakStyle} videoUrl={state.breakVideoUrl} videoMuted={state.breakVideoMuted} videoMode={state.breakVideoMode} bgGradient1={state.bgGradient1} bgGradient2={state.bgGradient2} panX={state.breakVideoPanX ?? 50} panY={state.breakVideoPanY ?? 50} />
       )}
 
       {/* Watermark */}
