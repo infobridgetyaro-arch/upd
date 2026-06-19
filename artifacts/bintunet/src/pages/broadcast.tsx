@@ -728,6 +728,23 @@ function StripAd({ text, isMobile }: { text: string; isMobile?: boolean }) {
 
 /* ─── Break overlays ─── */
 
+function getYouTubeVideoId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.hostname === "youtu.be") return u.pathname.slice(1).split(/[?&]/)[0];
+    if (u.hostname.includes("youtube.com")) {
+      if (u.pathname.startsWith("/embed/")) return u.pathname.split("/embed/")[1].split(/[?&]/)[0];
+      return u.searchParams.get("v");
+    }
+  } catch {}
+  return null;
+}
+
+function getYouTubeEmbedUrl(url: string): string | null {
+  const id = getYouTubeVideoId(url);
+  return id ? `https://www.youtube.com/embed/${id}` : null;
+}
+
 function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, bgGradient1, bgGradient2 }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean; videoMode?: string; bgGradient1?: string; bgGradient2?: string }) {
   const [secs, setSecs] = useState(300);
   useEffect(() => {
@@ -759,6 +776,25 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, 
         </div>
       );
     }
+
+    const youtubeEmbedUrl = getYouTubeEmbedUrl(videoUrl);
+
+    if (youtubeEmbedUrl) {
+      const embedSrc = `${youtubeEmbedUrl}?autoplay=1&loop=1&playlist=${getYouTubeVideoId(videoUrl)}&mute=${videoMuted ? 1 : 0}&controls=0&modestbranding=1&rel=0`;
+      return (
+        <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, animation: "fade-in 0.5s ease" }}>
+          <iframe
+            key={videoUrl}
+            src={embedSrc}
+            allow="autoplay; encrypted-media"
+            allowFullScreen
+            style={{ width: "100%", height: "100%", border: "none", display: "block" }}
+          />
+          <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
+        </div>
+      );
+    }
+
     return (
       <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, animation: "fade-in 0.5s ease" }}>
         <video

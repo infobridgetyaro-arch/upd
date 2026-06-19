@@ -1,6 +1,23 @@
 import { useState, useEffect, useRef } from "react";
 import { Play, Square, Coffee } from "lucide-react";
 
+function getYouTubeVideoId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.hostname === "youtu.be") return u.pathname.slice(1).split(/[?&]/)[0];
+    if (u.hostname.includes("youtube.com")) {
+      if (u.pathname.startsWith("/embed/")) return u.pathname.split("/embed/")[1].split(/[?&]/)[0];
+      return u.searchParams.get("v");
+    }
+  } catch {}
+  return null;
+}
+
+function getYouTubeEmbedUrl(url: string): string | null {
+  const id = getYouTubeVideoId(url);
+  return id ? `https://www.youtube.com/embed/${id}` : null;
+}
+
 const STYLE_NAMES = ["Video", "Countdown", "Wave", "Glass", "Neon", "Minimal", "Gradient"] as const;
 type BreakStyle = typeof STYLE_NAMES[number];
 
@@ -364,19 +381,35 @@ export function BreakPanel({ bs, localUpdate, update, goLive, cancelGoLive, stop
 
   const renderPreview = () => {
     switch (currentStyle) {
-      case "Video": return (
-        <div style={{
-          borderRadius: 10, overflow: "hidden", background: "#000",
-          width: "100%", aspectRatio: "16/9", display: "flex", flexDirection: "column",
-          alignItems: "center", justifyContent: "center", gap: 8,
-          border: "1px solid rgba(255,255,255,0.08)",
-        }}>
-          <div style={{ fontSize: 32 }}>▶</div>
-          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>
-            {bs.breakVideoUrl ? "Break video will fill screen" : "Upload a video above to use this style"}
+      case "Video": {
+        const ytEmbed = bs.breakVideoUrl ? getYouTubeEmbedUrl(bs.breakVideoUrl) : null;
+        const ytId = bs.breakVideoUrl ? getYouTubeVideoId(bs.breakVideoUrl) : null;
+        if (ytEmbed && ytId) {
+          return (
+            <div style={{ borderRadius: 10, overflow: "hidden", width: "100%", aspectRatio: "16/9", border: "1px solid rgba(255,255,255,0.08)", background: "#000" }}>
+              <iframe
+                src={`${ytEmbed}?autoplay=0&controls=1&modestbranding=1&rel=0`}
+                allow="encrypted-media"
+                allowFullScreen
+                style={{ width: "100%", height: "100%", border: "none", display: "block" }}
+              />
+            </div>
+          );
+        }
+        return (
+          <div style={{
+            borderRadius: 10, overflow: "hidden", background: "#000",
+            width: "100%", aspectRatio: "16/9", display: "flex", flexDirection: "column",
+            alignItems: "center", justifyContent: "center", gap: 8,
+            border: "1px solid rgba(255,255,255,0.08)",
+          }}>
+            <div style={{ fontSize: 32 }}>▶</div>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>
+              {bs.breakVideoUrl ? "Break video will fill screen" : "Upload a video or paste a YouTube link above"}
+            </div>
           </div>
-        </div>
-      );
+        );
+      }
       case "Wave":    return <WaveBreak    text={bs.breakText} active={isActive} />;
       case "Glass":   return <GlassBreak   text={bs.breakText} active={isActive} />;
       case "Neon":    return <NeonBreak    text={bs.breakText} active={isActive} />;
