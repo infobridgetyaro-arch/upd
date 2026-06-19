@@ -238,26 +238,40 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
 
     if (isHTTP && isYouTubeUrl(nowBreakVideoUrl)) {
       const ytUrl = nowBreakVideoUrl;
-      logger.info({ url: ytUrl }, "Break video: downloading YouTube video via yt-dlp");
-      streamIds.forEach((id) => sendLog(id, `Break video: downloading YouTube video — may take 1–2 min on first load, cached after that…`));
-      downloadYouTubeVideoToTemp(ytUrl, (msg) => {
-        streamIds.forEach((id) => sendLog(id, `Break video: ${msg}`));
-      })
-        .then((localPath) => {
-          // Only start decoder if break is still active with the same URL
-          if (currentOverlayState.breakActive && currentOverlayState.breakVideoUrl === ytUrl) {
-            logger.info({ localPath }, "Break video: download complete, starting decoder");
-            streamIds.forEach((id) => sendLog(id, `Break video: download complete — starting playback`));
-            streamIds.forEach((id) => {
-              if (activeStreams.has(id)) startBreakDecoder(id, localPath, mode);
-            });
-          } else {
-            logger.info({ localPath }, "Break video: download complete but break no longer active — skipping");
-          }
+
+      const applyVideo = (pathOrUrl: string) => {
+        if (currentOverlayState.breakActive && currentOverlayState.breakVideoUrl === ytUrl) {
+          logger.info({ pathOrUrl }, "Break video: ready, starting decoder");
+          streamIds.forEach((id) => sendLog(id, `Break video: starting playback`));
+          streamIds.forEach((id) => {
+            if (activeStreams.has(id)) startBreakDecoder(id, pathOrUrl, mode);
+          });
+        } else {
+          logger.info({ pathOrUrl }, "Break video: ready but break no longer active — skipping");
+        }
+      };
+
+      // Phase 1 — try HLS streaming (fast, works for YouTube live streams)
+      logger.info({ url: ytUrl }, "Break video: resolving YouTube URL (trying live HLS first)");
+      streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL…`));
+      getYouTubeStreamUrl(ytUrl)
+        .then((streamUrl) => {
+          logger.info({ streamUrl }, "Break video: got live HLS URL — using streaming mode");
+          streamIds.forEach((id) => sendLog(id, `Break video: live stream URL resolved — starting playback`));
+          applyVideo(streamUrl);
         })
-        .catch((err) => {
-          logger.error({ err: err.message }, "Break video YouTube download failed");
-          streamIds.forEach((id) => sendLog(id, `Break video error: ${err.message}`));
+        .catch((liveErr) => {
+          // Phase 2 — HLS failed (likely a regular video, not a live stream); download it
+          logger.warn({ err: liveErr.message }, "Break video: HLS resolve failed, falling back to download");
+          streamIds.forEach((id) => sendLog(id, `Break video: not a live stream — downloading video (1–2 min on first load, cached after)…`));
+          downloadYouTubeVideoToTemp(ytUrl, (msg) => {
+            streamIds.forEach((id) => sendLog(id, `Break video: ${msg}`));
+          })
+            .then(applyVideo)
+            .catch((dlErr) => {
+              logger.error({ err: dlErr.message }, "Break video YouTube download also failed");
+              streamIds.forEach((id) => sendLog(id, `Break video error: ${dlErr.message}`));
+            });
         });
     } else if (isHTTP) {
       logger.info({ url: nowBreakVideoUrl }, "Break video: starting decoder (HTTP source)");
@@ -322,16 +336,18 @@ function buildFFmpegArgs(
   const scaleH = isVertical ? 854 : 480;
 
   // ── Bitrate ladder ────────────────────────────────────────────────────────
+  // bufsize must be 2× maxrate for stable CBR — too small causes YouTube
+  // to flag bitrate spikes as "not receiving enough video".
   let bitrate = "1200k";
-  let maxrate = "1500k";
-  let bufsize = "1200k";
+  let maxrate = "1200k";
+  let bufsize = "2400k";
 
   if (stream.quality === "best") {
-    bitrate = "1500k"; maxrate = "1800k"; bufsize = "1500k";
+    bitrate = "3000k"; maxrate = "3000k"; bufsize = "6000k";
   } else if (stream.quality === "720p") {
-    bitrate = "1200k"; maxrate = "1500k"; bufsize = "1200k";
+    bitrate = "2000k"; maxrate = "2000k"; bufsize = "4000k";
   } else {
-    bitrate = "800k"; maxrate = "1000k"; bufsize = "800k";
+    bitrate = "1200k"; maxrate = "1200k"; bufsize = "2400k";
   }
 
   // Browser camera (__browser__) reads from stdin (pipe:0).
@@ -544,7 +560,7 @@ function buildFFmpegArgs(
 
   args.push(
     "-c:v", "libx264",
-    "-preset", "ultrafast",
+    "-preset", "veryfast",
     "-tune", "zerolatency",
     "-b:v", bitrate,
     "-minrate", bitrate,
@@ -563,7 +579,7 @@ function buildFFmpegArgs(
 
   args.push(
     "-c:a", "aac",
-    "-b:a", "96k",
+    "-b:a", "128k",
     "-ar", "44100",
     "-ac", "2",
   );
