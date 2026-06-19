@@ -28,17 +28,18 @@ export async function downloadYouTubeVideoToTemp(
   if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 
   const destPath = path.join(uploadsDir, `break_yt_${Date.now()}.mp4`);
-  const playerClients = getCookiesConfigured() ? "ios,mweb,web" : "ios,mweb";
+  const playerClients = getCookiesConfigured()
+    ? "web_creator,android,ios,mweb,web"
+    : "web_creator,android,ios,mweb";
 
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
       "--no-playlist",
-      "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+      "-f", "b[height<=720]/b[height<=480]/b",
       "--merge-output-format", "mp4",
-      "--no-warnings",
       "--no-check-certificate",
       "--socket-timeout", "30",
-      "--extractor-args", `youtube:player_client=${playerClients}`,
+      "--extractor-args", `youtube:player_client=${playerClients};formats=missing_pot`,
       ...getCookiesArgs(),
       "-o", destPath,
       url,
@@ -115,19 +116,18 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
   // mweb is a good fallback. tv_embedded was deprecated in 2025.
   // When cookies.txt is present, web client also works.
   const playerClients = getCookiesConfigured()
-    ? "ios,mweb,web"
-    : "ios,mweb";
+    ? "web_creator,android,ios,mweb,web"
+    : "web_creator,android,ios,mweb";
 
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
       "--no-playlist",
       "--no-live-from-start",
-      "-f", "best[protocol^=m3u8]/best[ext=mp4]/best",
+      "-f", "b[protocol^=m3u8]/b[ext=mp4]/b",
       "--get-url",
-      "--no-warnings",
       "--no-check-certificate",
       "--socket-timeout", "15",
-      "--extractor-args", `youtube:player_client=${playerClients}`,
+      "--extractor-args", `youtube:player_client=${playerClients};formats=missing_pot`,
       "--add-header", "Accept-Language:en-US,en;q=0.9",
       ...getCookiesArgs(),
       url,
