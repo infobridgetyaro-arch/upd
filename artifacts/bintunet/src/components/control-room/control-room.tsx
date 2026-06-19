@@ -3,7 +3,7 @@ import React from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
-  Monitor, Smartphone, X, Bell, Mic, MicOff, Volume2,
+  Monitor, Smartphone, X, Bell, Mic, MicOff, Volume2, Bot, Send, Loader2,
 } from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
@@ -1673,11 +1673,301 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
         </div>
       )}
 
+      {/* ── AI Assistant floating panel ───────────────────────────── */}
+      <AIAssistantPanel streams={streams} onBroadcastChange={(patch) => setBs((prev) => ({ ...prev, ...patch }))} />
+
       <style>{`
         @keyframes cr-pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
         @keyframes cr-fade-in { from{opacity:0;transform:translateY(-4px);} to{opacity:1;transform:translateY(0);} }
         @keyframes cr-slide-down { from{opacity:0;transform:translateY(-6px);} to{opacity:1;transform:translateY(0);} }
+        @keyframes ai-typing { 0%,80%,100%{opacity:0} 40%{opacity:1} }
       `}</style>
     </div>
+  );
+}
+
+// ── AI Assistant Panel ──────────────────────────────────────────────────────
+
+interface AIMessage {
+  role: "user" | "assistant";
+  content: string;
+  actions?: string[];
+  error?: boolean;
+}
+
+const AI_SUGGESTIONS = [
+  "Show a news ticker saying 'Big giveaway coming up!'",
+  "Schedule an ad break in 5 minutes",
+  "Turn off all overlays",
+  "What errors are in my stream logs?",
+  "Change news animation to Typewriter",
+  "Show the QR code for my channel link",
+  "Put the stream on break in 10 seconds",
+  "Set stream volume to 80%",
+];
+
+function AIAssistantPanel({ streams, onBroadcastChange }: { streams: Stream[]; onBroadcastChange: (patch: any) => void }) {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<AIMessage[]>([{
+    role: "assistant",
+    content: "Hi! I'm BintuNet AI. I can control your stream overlays, schedule actions, diagnose errors, and automate your broadcast. What would you like to do?",
+  }]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => {
+        bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+        inputRef.current?.focus();
+      }, 50);
+    }
+  }, [open, messages]);
+
+  const sendMessage = useCallback(async (text?: string) => {
+    const content = (text ?? input).trim();
+    if (!content || loading) return;
+    setInput("");
+
+    const newMsg: AIMessage = { role: "user", content };
+    const nextHistory = [...messages, newMsg];
+    setMessages(nextHistory);
+    setLoading(true);
+
+    const aiMsg: AIMessage = { role: "assistant", content: "" };
+    setMessages((prev) => [...prev, aiMsg]);
+
+    try {
+      const res = await fetch("/api/ai-assistant", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+          streams: streams.map((s) => ({ id: s.id, status: s.status, sourceType: s.sourceType, tiktokUsername: s.tiktokUsername })),
+        }),
+      });
+
+      if (!res.ok) throw new Error(`Server error ${res.status}`);
+
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let executedActions: string[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            if (evt.type === "delta") {
+              setMessages((prev) => {
+                const updated = [...prev];
+                updated[updated.length - 1] = { ...updated[updated.length - 1], content: updated[updated.length - 1].content + evt.text };
+                return updated;
+              });
+            } else if (evt.type === "done") {
+              executedActions = evt.executedActions ?? [];
+              // Sync any broadcast changes to local UI
+              if (executedActions.includes("broadcast")) {
+                fetch("/api/broadcast", { credentials: "include" })
+                  .then((r) => r.json())
+                  .then((d) => onBroadcastChange(d))
+                  .catch(() => {});
+              }
+            } else if (evt.type === "error") {
+              throw new Error(evt.error);
+            }
+          } catch {}
+        }
+      }
+
+      if (executedActions.length > 0) {
+        setMessages((prev) => {
+          const updated = [...prev];
+          updated[updated.length - 1] = { ...updated[updated.length - 1], actions: executedActions };
+          return updated;
+        });
+      }
+    } catch (err: any) {
+      setMessages((prev) => {
+        const updated = [...prev];
+        updated[updated.length - 1] = { role: "assistant", content: `Error: ${err.message ?? "Something went wrong"}`, error: true };
+        return updated;
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [input, loading, messages, streams, onBroadcastChange]);
+
+  const handleKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  };
+
+  // Strip ```actions ...``` blocks from displayed text
+  const displayText = (text: string) => text.replace(/```actions[\s\S]*?```/g, "").trim();
+
+  return (
+    <>
+      {/* Floating button */}
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          position: "fixed", bottom: 24, right: 24, zIndex: 9999,
+          width: 52, height: 52, borderRadius: "50%",
+          background: open ? "rgba(139,92,246,0.9)" : "rgba(139,92,246,0.8)",
+          border: "1px solid rgba(139,92,246,0.6)",
+          boxShadow: "0 4px 24px rgba(139,92,246,0.4)",
+          cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+          transition: "all 0.2s ease",
+          backdropFilter: "blur(8px)",
+        }}
+        title="AI Assistant"
+      >
+        <Bot size={22} color="#fff" />
+        {!open && (
+          <div style={{
+            position: "absolute", top: -4, right: -4, width: 16, height: 16,
+            borderRadius: "50%", background: "#10b981", border: "2px solid #0f172a",
+            animation: "cr-pulse 2s infinite",
+          }} />
+        )}
+      </button>
+
+      {/* Chat panel */}
+      {open && (
+        <div style={{
+          position: "fixed", bottom: 88, right: 16, zIndex: 9998,
+          width: 360, maxWidth: "calc(100vw - 32px)",
+          height: 520, maxHeight: "calc(100vh - 120px)",
+          background: "rgba(15,12,30,0.97)",
+          border: "1px solid rgba(139,92,246,0.3)",
+          borderRadius: 16, boxShadow: "0 8px 40px rgba(0,0,0,0.6)",
+          display: "flex", flexDirection: "column",
+          backdropFilter: "blur(16px)",
+          animation: "cr-fade-in 0.15s ease",
+        }}>
+          {/* Header */}
+          <div style={{
+            padding: "12px 16px", borderBottom: "1px solid rgba(255,255,255,0.07)",
+            display: "flex", alignItems: "center", gap: 10, flexShrink: 0,
+          }}>
+            <div style={{
+              width: 32, height: 32, borderRadius: "50%",
+              background: "rgba(139,92,246,0.2)", border: "1px solid rgba(139,92,246,0.4)",
+              display: "flex", alignItems: "center", justifyContent: "center",
+            }}>
+              <Bot size={16} color="#a78bfa" />
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>BintuNet AI</div>
+              <div style={{ fontSize: 10, color: "#10b981", display: "flex", alignItems: "center", gap: 4 }}>
+                <div style={{ width: 5, height: 5, borderRadius: "50%", background: "#10b981" }} />
+                Online · Control room automation
+              </div>
+            </div>
+            <button onClick={() => setMessages([messages[0]])} style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", background: "none", border: "none", cursor: "pointer", padding: "2px 6px" }}>Clear</button>
+            <button onClick={() => setOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(255,255,255,0.4)", padding: 4 }}>
+              <X size={16} />
+            </button>
+          </div>
+
+          {/* Messages */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+            {messages.map((msg, i) => (
+              <div key={i} style={{ display: "flex", flexDirection: msg.role === "user" ? "row-reverse" : "row", gap: 8, alignItems: "flex-start" }}>
+                {msg.role === "assistant" && (
+                  <div style={{ width: 24, height: 24, borderRadius: "50%", background: "rgba(139,92,246,0.2)", border: "1px solid rgba(139,92,246,0.3)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 2 }}>
+                    <Bot size={12} color="#a78bfa" />
+                  </div>
+                )}
+                <div style={{ maxWidth: "82%", display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div style={{
+                    padding: "8px 12px", borderRadius: msg.role === "user" ? "12px 4px 12px 12px" : "4px 12px 12px 12px",
+                    background: msg.role === "user" ? "rgba(139,92,246,0.25)" : msg.error ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.06)",
+                    border: msg.role === "user" ? "1px solid rgba(139,92,246,0.3)" : msg.error ? "1px solid rgba(239,68,68,0.25)" : "1px solid rgba(255,255,255,0.08)",
+                    fontSize: 12, color: msg.error ? "#fca5a5" : "#e2e8f0", lineHeight: 1.6,
+                    whiteSpace: "pre-wrap", wordBreak: "break-word",
+                  }}>
+                    {msg.role === "assistant" && msg.content === "" && loading && i === messages.length - 1 ? (
+                      <span style={{ display: "flex", gap: 3, alignItems: "center", height: 18 }}>
+                        {[0, 0.2, 0.4].map((d, idx) => (
+                          <span key={idx} style={{ width: 5, height: 5, borderRadius: "50%", background: "#a78bfa", display: "inline-block", animation: `ai-typing 1.2s ${d}s infinite` }} />
+                        ))}
+                      </span>
+                    ) : displayText(msg.content)}
+                  </div>
+                  {msg.actions && msg.actions.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {msg.actions.map((a, j) => (
+                        <span key={j} style={{ fontSize: 9, fontWeight: 700, padding: "2px 6px", borderRadius: 20, background: "rgba(16,185,129,0.15)", border: "1px solid rgba(16,185,129,0.3)", color: "#6ee7b7", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                          ✓ {a.replace(":", " ")}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {/* Suggestions (only if just the intro message) */}
+            {messages.length === 1 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+                <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 2 }}>Try asking…</div>
+                {AI_SUGGESTIONS.slice(0, 5).map((s, i) => (
+                  <button key={i} onClick={() => sendMessage(s)} style={{
+                    textAlign: "left", padding: "7px 10px", borderRadius: 8, fontSize: 11, cursor: "pointer",
+                    background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)",
+                    color: "rgba(255,255,255,0.6)", transition: "all 0.15s ease",
+                  }}>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div ref={bottomRef} />
+          </div>
+
+          {/* Input */}
+          <div style={{ padding: "10px 12px", borderTop: "1px solid rgba(255,255,255,0.07)", flexShrink: 0, display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKey}
+              placeholder="Ask AI to control your stream…"
+              disabled={loading}
+              style={{
+                flex: 1, padding: "8px 12px", borderRadius: 10, fontSize: 12,
+                background: "rgba(255,255,255,0.07)", border: "1px solid rgba(255,255,255,0.1)",
+                color: "#fff", outline: "none",
+                opacity: loading ? 0.6 : 1,
+              }}
+            />
+            <button
+              onClick={() => sendMessage()}
+              disabled={!input.trim() || loading}
+              style={{
+                width: 34, height: 34, borderRadius: 10, cursor: "pointer",
+                background: input.trim() && !loading ? "rgba(139,92,246,0.8)" : "rgba(255,255,255,0.06)",
+                border: "1px solid rgba(139,92,246,0.3)",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                transition: "all 0.18s ease", flexShrink: 0,
+              }}
+            >
+              {loading ? <Loader2 size={14} color="#a78bfa" style={{ animation: "spin 1s linear infinite" }} /> : <Send size={14} color={input.trim() ? "#fff" : "rgba(255,255,255,0.3)"} />}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
