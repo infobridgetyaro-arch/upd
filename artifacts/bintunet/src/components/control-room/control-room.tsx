@@ -99,6 +99,7 @@ interface BroadcastState {
   qrActive: boolean;
   qrUrl: string;
   qrSize: number;
+  qrPosition: OverlayPosition;
 }
 
 interface ControlRoomProps {
@@ -126,7 +127,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
 const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl", "Pop-up", "Scroll Banner"] as const;
 const NEWS_ANIMATIONS   = ["None", "Fade", "→", "←", "↓", "↙", "↗", "Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"] as const;
 const AD_STYLES         = ["Banner", "Card", "Corner Pop", "Fullscreen", "Strip"] as const;
-const BREAK_STYLES      = ["Video Play", "Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
+const BREAK_STYLES      = ["Video Play", "Countdown", "Wave", "Glass", "Neon", "Minimal", "Gradient"] as const;
 const CHAT_STYLES       = ["TV", "Bubble", "Neon", "Glass", "Compact", "Toast"] as const;
 const SUB_STYLES        = ["HUD", "Minimal", "Animated", "Card", "Goal"] as const;
 const CHAT_BURN_STYLES  = ["Bubble", "Float", "Sidebar", "Highlight", "Ticker"] as const;
@@ -582,6 +583,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     qrActive: false,
     qrUrl: "",
     qrSize: 160,
+    qrPosition: { x: 88, y: 10 },
   });
 
   // Per-element countdown: key → seconds remaining
@@ -687,12 +689,15 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const [micConnecting, setMicConnecting] = useState(false);
   const [micVolumeDisplay, setMicVolumeDisplay] = useState(100);
   const [micError, setMicError] = useState<string | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
   const micWsRef = useRef<WebSocket | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micGainRef = useRef<GainNode | null>(null);
   const micVolumeValRef = useRef(100);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const micAnimRef = useRef<number | null>(null);
 
   const startMic = useCallback(async () => {
     setMicError(null);
@@ -722,8 +727,15 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       const gain = ctx.createGain();
       gain.gain.value = micVolumeValRef.current / 100;
       micGainRef.current = gain;
+
+      // Analyser for VU meter
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyserRef.current = analyser;
+
       const processor = ctx.createScriptProcessor(2048, 1, 1);
       processorRef.current = processor;
+
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${proto}//${window.location.host}/ws-mic`);
       micWsRef.current = ws;
@@ -744,9 +756,22 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
         }
         ws.send(pcm.buffer);
       };
+
+      // Audio graph: src → gain → analyser → processor → destination
       src.connect(gain);
-      gain.connect(processor);
+      gain.connect(analyser);
+      analyser.connect(processor);
       processor.connect(ctx.destination);
+
+      // VU meter animation loop
+      const vuData = new Uint8Array(analyser.frequencyBinCount);
+      const updateVU = () => {
+        analyser.getByteFrequencyData(vuData);
+        const avg = vuData.reduce((a, b) => a + b, 0) / vuData.length;
+        setMicLevel(avg / 128);
+        micAnimRef.current = requestAnimationFrame(updateVU);
+      };
+      micAnimRef.current = requestAnimationFrame(updateVU);
     } catch (e: any) {
       setMicError(`Mic error: ${e?.message || e}`);
       setMicConnecting(false);
@@ -754,8 +779,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   }, []);
 
   const stopMic = useCallback(() => {
+    if (micAnimRef.current) { cancelAnimationFrame(micAnimRef.current); micAnimRef.current = null; }
     processorRef.current?.disconnect();
     processorRef.current = null;
+    analyserRef.current = null;
     micGainRef.current = null;
     audioCtxRef.current?.close();
     audioCtxRef.current = null;
@@ -764,6 +791,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     micWsRef.current?.close();
     micWsRef.current = null;
     setMicActive(false);
+    setMicLevel(0);
   }, []);
 
   const [superChatForm, setSuperChatForm] = useState({ user: "", amount: "", text: "" });
@@ -1502,12 +1530,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── QR Code tab ─────────────────────────────────────────────── */}
           {activeTab === "qr" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.6 }}>
-                Burn a scannable QR code into the live stream. Viewers watching on YouTube can scan it to visit any URL — your shop, social, or link-in-bio.
-              </div>
 
+              {/* URL input */}
               <div>
-                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>URL</div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Destination URL</div>
                 <input
                   type="text"
                   value={bs.qrUrl}
@@ -1515,56 +1541,104 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   placeholder="https://your-link-here.com"
                   style={{
                     width: "100%", boxSizing: "border-box",
-                    padding: "8px 10px", borderRadius: 8, fontSize: 12,
+                    padding: "9px 12px", borderRadius: 8, fontSize: 12,
                     background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)",
                     color: "#fff", outline: "none",
                   }}
                 />
               </div>
 
+              {/* Professional QR preview */}
+              {bs.qrUrl && (
+                <div style={{
+                  borderRadius: 14, overflow: "hidden",
+                  background: "linear-gradient(135deg, #0f172a 0%, #1e293b 100%)",
+                  border: "1px solid rgba(6,182,212,0.2)",
+                  padding: 20,
+                  display: "flex", flexDirection: "column", alignItems: "center", gap: 14,
+                }}>
+                  <div style={{ fontSize: 11, color: "#67e8f9", fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" }}>
+                    ▣ QR Preview
+                  </div>
+                  <div style={{
+                    padding: 12, borderRadius: 12, background: "#fff",
+                    boxShadow: "0 0 30px rgba(6,182,212,0.25), 0 4px 20px rgba(0,0,0,0.4)",
+                    border: "3px solid rgba(6,182,212,0.4)",
+                  }}>
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(bs.qrUrl)}&color=000000&bgcolor=ffffff&margin=2`}
+                      alt="QR preview"
+                      style={{ width: 160, height: 160, display: "block" }}
+                    />
+                  </div>
+                  <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", textAlign: "center", maxWidth: 200, wordBreak: "break-all" }}>
+                    {bs.qrUrl}
+                  </div>
+                </div>
+              )}
+
+              {/* Size slider */}
               <div>
-                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>
-                  Size — {bs.qrSize}px
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>Size</div>
+                  <span style={{ fontSize: 11, color: "#67e8f9", fontWeight: 700 }}>{bs.qrSize}px</span>
                 </div>
                 <input
-                  type="range" min={80} max={300} step={10}
+                  type="range" min={80} max={320} step={10}
                   value={bs.qrSize}
                   onChange={(e) => localUpdate({ qrSize: Number(e.target.value) })}
                   style={{ width: "100%", accentColor: "#06b6d4", cursor: "pointer" }}
                 />
+                <div style={{ display: "flex", justifyContent: "space-between", marginTop: 3 }}>
+                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.25)" }}>Small</span>
+                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.25)" }}>Large</span>
+                </div>
               </div>
 
-              {bs.qrUrl && (
-                <div style={{ display: "flex", justifyContent: "center", padding: 16, borderRadius: 10, background: "#fff" }}>
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(bs.qrUrl)}`}
-                    alt="QR preview"
-                    style={{ width: 180, height: 180, display: "block" }}
-                  />
-                </div>
-              )}
+              {/* Position sliders */}
+              <PositionSliders
+                pos={bs.qrPosition}
+                onChange={(p) => localUpdate({ qrPosition: p })}
+                label="Position on Screen"
+                accent="#06b6d4"
+              />
 
+              {/* Toggle button */}
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <button
                   onClick={() => {
                     if (bs.qrActive) {
                       update({ qrActive: false });
                     } else {
-                      update({ qrActive: true, qrUrl: bs.qrUrl, qrSize: bs.qrSize });
+                      update({ qrActive: true, qrUrl: bs.qrUrl, qrSize: bs.qrSize, qrPosition: bs.qrPosition });
                     }
                   }}
                   disabled={!bs.qrUrl && !bs.qrActive}
                   style={{
-                    padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                    padding: "9px 20px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
                     border: `1px solid ${bs.qrActive ? "#06b6d4" : "rgba(255,255,255,0.15)"}`,
-                    background: bs.qrActive ? "rgba(6,182,212,0.15)" : "rgba(255,255,255,0.05)",
+                    background: bs.qrActive ? "rgba(6,182,212,0.18)" : "rgba(255,255,255,0.05)",
                     color: bs.qrActive ? "#67e8f9" : "rgba(255,255,255,0.55)",
                     opacity: (!bs.qrUrl && !bs.qrActive) ? 0.4 : 1,
                     transition: "all 0.2s ease",
+                    display: "flex", alignItems: "center", gap: 7,
                   }}
                 >
-                  {bs.qrActive ? "▣ Hide QR" : "▣ Show on Stream"}
+                  <span style={{ fontSize: 14 }}>▣</span>
+                  {bs.qrActive ? "Hide QR Code" : "Show on Stream"}
                 </button>
+                {bs.qrActive && (
+                  <button
+                    onClick={() => update({ qrSize: bs.qrSize, qrPosition: bs.qrPosition })}
+                    style={{
+                      padding: "9px 14px", borderRadius: 10, fontSize: 11, fontWeight: 700, cursor: "pointer",
+                      border: "1px solid rgba(6,182,212,0.3)", background: "rgba(6,182,212,0.08)",
+                      color: "#67e8f9", transition: "all 0.2s ease",
+                    }}
+                  >
+                    Apply Position
+                  </button>
+                )}
                 {bs.qrActive && (
                   <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 999, background: "rgba(6,182,212,0.12)", border: "1px solid rgba(6,182,212,0.25)" }}>
                     <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#06b6d4", animation: "cr-pulse 1s infinite" }} />
@@ -1574,7 +1648,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               </div>
 
               <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(6,182,212,0.05)", border: "1px solid rgba(6,182,212,0.12)", fontSize: 11, color: "rgba(255,255,255,0.35)", lineHeight: 1.6 }}>
-                The QR code is burned into the stream canvas via the overlay renderer — no stream restart needed. Appears top-right by default.
+                Burned directly into the stream — no restart needed. Use X/Y sliders to position anywhere on screen.
               </div>
             </div>
           )}
@@ -1657,6 +1731,45 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   </div>
                 )}
               </div>
+
+              {/* VU Meter */}
+              {(micActive || micConnecting) && (
+                <div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 7, textTransform: "uppercase", letterSpacing: "0.07em", display: "flex", alignItems: "center", gap: 5 }}>
+                    <span>VU Meter</span>
+                    {micActive && (
+                      <span style={{ fontSize: 10, color: micLevel > 0.6 ? "#f87171" : micLevel > 0.25 ? "#fcd34d" : "#6ee7b7", fontWeight: 700, marginLeft: 4 }}>
+                        {micLevel > 0.6 ? "HOT" : micLevel > 0.1 ? "SIGNAL" : "QUIET"}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{
+                    display: "flex", gap: 2, alignItems: "flex-end", height: 36,
+                    padding: "4px 8px", borderRadius: 8,
+                    background: "rgba(0,0,0,0.25)", border: "1px solid rgba(255,255,255,0.08)",
+                  }}>
+                    {Array.from({ length: 24 }).map((_, i) => {
+                      const threshold = i / 24;
+                      const active = micLevel > threshold;
+                      const isHot = threshold > 0.75;
+                      const isWarm = threshold > 0.5;
+                      return (
+                        <div
+                          key={i}
+                          style={{
+                            flex: 1, borderRadius: 2,
+                            height: `${40 + i * 2.5}%`,
+                            background: active
+                              ? isHot ? "#ef4444" : isWarm ? "#f59e0b" : "#10b981"
+                              : "rgba(255,255,255,0.08)",
+                            transition: "background 0.05s ease",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {micError && (
                 <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(239,68,68,0.07)", border: "1px solid rgba(239,68,68,0.2)", fontSize: 11, color: "#fca5a5" }}>

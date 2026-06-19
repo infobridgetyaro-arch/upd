@@ -98,6 +98,7 @@ interface BroadcastState {
   qrActive: boolean;
   qrUrl: string;
   qrSize: number;
+  qrPosition: { x: number; y: number };
 }
 
 let broadcastState: BroadcastState = {
@@ -160,6 +161,7 @@ let broadcastState: BroadcastState = {
   qrActive: false,
   qrUrl: "",
   qrSize: 160,
+  qrPosition: { x: 88, y: 10 },
 };
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -589,7 +591,7 @@ export async function registerBintunetRoutes(
       qrActive:               broadcastState.qrActive,
       qrUrl:                  broadcastState.qrUrl,
       qrSize:                 broadcastState.qrSize,
-      qrPosition:             { x: 88, y: 10 },
+      qrPosition:             broadcastState.qrPosition,
     });
     res.json(broadcastState);
   });
@@ -832,7 +834,7 @@ export async function registerBintunetRoutes(
                 bgGradientActive: broadcastState.bgGradientActive, bgGradient1: broadcastState.bgGradient1,
                 bgGradient2: broadcastState.bgGradient2, bgGradientOpacity: broadcastState.bgGradientOpacity,
                 qrActive: broadcastState.qrActive, qrUrl: broadcastState.qrUrl, qrSize: broadcastState.qrSize,
-                qrPosition: { x: 88, y: 10 },
+                qrPosition: broadcastState.qrPosition,
               });
               if (act.patch.globalStreamVolume !== undefined) updateStreamVolume(act.patch.globalStreamVolume);
               executedActions.push("broadcast");

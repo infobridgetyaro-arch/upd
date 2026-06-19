@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Play, Square, Coffee } from "lucide-react";
 
-const STYLE_NAMES = ["Video", "Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
+const STYLE_NAMES = ["Video", "Countdown", "Wave", "Glass", "Neon", "Minimal", "Gradient"] as const;
 type BreakStyle = typeof STYLE_NAMES[number];
 
 function useCountdown(active: boolean, initialSeconds: number) {
@@ -207,6 +207,68 @@ function NeonBreak({ text, active }: { text: string; active: boolean }) {
   );
 }
 
+function GradientBreak({ text, active, color1, color2 }: { text: string; active: boolean; color1: string; color2: string }) {
+  const [tick, setTick] = useState(0);
+  const rafRef = useRef<number | null>(null);
+  const startRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!active) {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      startRef.current = null;
+      return;
+    }
+    const animate = (ts: number) => {
+      if (!startRef.current) startRef.current = ts;
+      setTick((ts - startRef.current) / 1000);
+      rafRef.current = requestAnimationFrame(animate);
+    };
+    rafRef.current = requestAnimationFrame(animate);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [active]);
+
+  const cycle = active ? (Math.sin(tick * 0.6) + 1) / 2 : 0;
+  const c1 = color1 || "#667eea";
+  const c2 = color2 || "#f093fb";
+
+  return (
+    <div style={{
+      borderRadius: 16, overflow: "hidden", position: "relative",
+      background: `linear-gradient(135deg, ${c1} 0%, ${c2} 100%)`,
+      padding: "28px 24px", textAlign: "center", minHeight: 120,
+      opacity: active ? 1 : 0.4, transition: "opacity 0.4s ease",
+    }}>
+      {active && (
+        <div style={{
+          position: "absolute", inset: 0, pointerEvents: "none",
+          background: `radial-gradient(ellipse at ${30 + cycle * 40}% ${40 + cycle * 20}%, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0) 65%)`,
+        }} />
+      )}
+      <div style={{ position: "relative" }}>
+        <div style={{ fontSize: 30, marginBottom: 10 }}>☕</div>
+        <div style={{
+          color: "#fff", fontSize: 17, fontWeight: 900, marginBottom: 10,
+          textShadow: "0 2px 14px rgba(0,0,0,0.35)",
+        }}>
+          {active ? text : "Be right back!"}
+        </div>
+        <div style={{
+          display: "inline-flex", alignItems: "center", gap: 6,
+          padding: "5px 16px", borderRadius: 100,
+          background: "rgba(255,255,255,0.22)", backdropFilter: "blur(8px)",
+        }}>
+          {active && <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#fff", animation: "gradient-dot 1s infinite" }} />}
+          <span style={{ color: "#fff", fontSize: 11, fontWeight: 700 }}>
+            {active ? "Streaming resumes shortly" : "Preview"}
+          </span>
+        </div>
+      </div>
+      <style>{`@keyframes gradient-dot { 0%,100%{opacity:1;transform:scale(1);} 50%{opacity:0.4;transform:scale(0.7);} }`}</style>
+    </div>
+  );
+}
+
 function MinimalBreak({ text, active }: { text: string; active: boolean }) {
   return (
     <div style={{
@@ -273,6 +335,8 @@ export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay,
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [gradColor1, setGradColor1] = useState("#667eea");
+  const [gradColor2, setGradColor2] = useState("#f093fb");
 
   const countdown = countdowns["break"];
   const isActive = bs.breakActive;
@@ -314,6 +378,7 @@ export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay,
       case "Glass":   return <GlassBreak   text={bs.breakText} active={isActive} />;
       case "Neon":    return <NeonBreak    text={bs.breakText} active={isActive} />;
       case "Minimal": return <MinimalBreak text={bs.breakText} active={isActive} />;
+      case "Gradient": return <GradientBreak text={bs.breakText} active={isActive} color1={gradColor1} color2={gradColor2} />;
       default:        return <CountdownBreak text={bs.breakText} active={isActive} duration={300} />;
     }
   };
@@ -341,6 +406,30 @@ export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay,
           ))}
         </div>
       </div>
+
+      {currentStyle === "Gradient" && (
+        <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 5, textTransform: "uppercase", letterSpacing: "0.07em" }}>Color 1</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input type="color" value={gradColor1} onChange={(e) => setGradColor1(e.target.value)}
+                style={{ width: 36, height: 28, borderRadius: 6, border: "1px solid rgba(255,255,255,0.15)", background: "transparent", cursor: "pointer", padding: 2 }} />
+              <span style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", fontFamily: "monospace" }}>{gradColor1}</span>
+            </div>
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 5, textTransform: "uppercase", letterSpacing: "0.07em" }}>Color 2</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input type="color" value={gradColor2} onChange={(e) => setGradColor2(e.target.value)}
+                style={{ width: 36, height: 28, borderRadius: 6, border: "1px solid rgba(255,255,255,0.15)", background: "transparent", cursor: "pointer", padding: 2 }} />
+              <span style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", fontFamily: "monospace" }}>{gradColor2}</span>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "flex-end", paddingBottom: 2 }}>
+            <div style={{ width: 48, height: 28, borderRadius: 6, background: `linear-gradient(135deg, ${gradColor1}, ${gradColor2})` }} />
+          </div>
+        </div>
+      )}
 
       <div>
         <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Message</div>

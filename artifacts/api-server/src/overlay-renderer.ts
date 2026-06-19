@@ -1680,11 +1680,12 @@ export class OverlayRenderer {
     switch (this.state.breakStyle) {
       case "Video":
       case "Video Play": return; // fully transparent — break video shows through
-      case "Neon":    return this.drawNeonBreak(t);
-      case "Glass":   return this.drawGlassBreak(t);
-      case "Wave":    return this.drawWaveBreak(t);
-      case "Minimal": return this.drawMinimalBreak(t);
-      default:        return this.drawCountdownBreak(t);
+      case "Neon":     return this.drawNeonBreak(t);
+      case "Glass":    return this.drawGlassBreak(t);
+      case "Wave":     return this.drawWaveBreak(t);
+      case "Minimal":  return this.drawMinimalBreak(t);
+      case "Gradient": return this.drawGradientBreak(t);
+      default:         return this.drawCountdownBreak(t);
     }
   }
 
@@ -1765,6 +1766,55 @@ export class OverlayRenderer {
     ctx.font = `${Math.round(fs * 0.23)}px sans-serif`;
     ctx.fillStyle = "rgba(255,255,255,0.45)";
     ctx.fillText(state.breakText, W / 2, H / 2 + fs * 0.85);
+  }
+
+  private drawGradientBreak(t: number) {
+    const { ctx, W, H, state } = this;
+    // Animated gradient: shift hue over time
+    const cycle = (Math.sin(t * 0.4) + 1) / 2; // 0-1 oscillating
+    const r1 = Math.round(102 + cycle * 80),  g1 = 126,  b1 = Math.round(234 - cycle * 60);
+    const r2 = Math.round(240 - cycle * 80), g2 = Math.round(147 + cycle * 40), b2 = 251;
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, `rgb(${r1},${g1},${b1})`);
+    grad.addColorStop(0.5, `rgb(${Math.round((r1+r2)/2)},${Math.round((g1+g2)/2)},${Math.round((b1+b2)/2)})`);
+    grad.addColorStop(1, `rgb(${r2},${g2},${b2})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Rotating light sweep
+    const sweep = ctx.createRadialGradient(
+      W * (0.3 + 0.4 * Math.cos(t * 0.3)), H * 0.4, 0,
+      W * (0.3 + 0.4 * Math.cos(t * 0.3)), H * 0.4, W * 0.7,
+    );
+    sweep.addColorStop(0, "rgba(255,255,255,0.18)");
+    sweep.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = sweep;
+    ctx.fillRect(0, 0, W, H);
+
+    // Text
+    const fs = Math.round(Math.min(W, H) * 0.092);
+    ctx.shadowColor = "rgba(0,0,0,0.5)"; ctx.shadowBlur = 16;
+    ctx.fillStyle = "#fff"; ctx.font = `900 ${fs}px sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(this.countdown(t), W / 2, H * 0.44);
+    ctx.shadowBlur = 0;
+
+    ctx.font = `${Math.round(fs * 0.26)}px sans-serif`;
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillText(state.breakText, W / 2, H * 0.59);
+
+    // Pill badge
+    const bw = Math.min(W * 0.4, 260), bh = fs * 0.55, bx = (W - bw) / 2, by = H * 0.70;
+    ctx.fillStyle = "rgba(255,255,255,0.2)";
+    const r = bh / 2;
+    ctx.beginPath();
+    ctx.moveTo(bx + r, by); ctx.lineTo(bx + bw - r, by);
+    ctx.arcTo(bx + bw, by, bx + bw, by + bh, r);
+    ctx.lineTo(bx + bw - r, by + bh); ctx.lineTo(bx + r, by + bh);
+    ctx.arcTo(bx, by + bh, bx, by, r);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = `700 ${Math.round(fs * 0.22)}px sans-serif`;
+    ctx.fillText("Be right back!", W / 2, by + bh / 2);
   }
 
   // ── QR Code overlay ──────────────────────────────────────────────────────
