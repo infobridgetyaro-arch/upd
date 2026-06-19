@@ -1,6 +1,17 @@
 import OpenAI from "openai";
 
-export const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+let _openai: OpenAI | null = null;
+
+export function getOpenAI(): OpenAI {
+  if (!_openai) {
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      throw new Error("OPENAI_API_KEY is not set. Please add it to your secrets.");
+    }
+    _openai = new OpenAI({ apiKey });
+  }
+  return _openai;
+}
 
 export const SYSTEM_PROMPT = `You are BintuNet AI, an intelligent assistant embedded in a live-stream restreaming control room dashboard.
 

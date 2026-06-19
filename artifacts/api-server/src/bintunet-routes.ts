@@ -28,7 +28,7 @@ import {
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
 import type { OverlayPosition } from "./overlay-renderer";
-import { openai, SYSTEM_PROMPT } from "./ai-assistant";
+import { getOpenAI, SYSTEM_PROMPT } from "./ai-assistant";
 
 interface BroadcastState {
   newsActive: boolean;
@@ -773,7 +773,7 @@ export async function registerBintunetRoutes(
     res.setHeader("Connection", "keep-alive");
 
     try {
-      const stream = await openai.chat.completions.create({
+      const stream = await getOpenAI().chat.completions.create({
         model: "gpt-4o",
         messages: [
           { role: "system", content: systemWithContext },
