@@ -107,6 +107,7 @@ export interface OverlayState {
 
   // ── Break video ──────────────────────────────────────────────────────────
   breakVideoUrl: string;
+  breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
 
   // ── QR code overlay ───────────────────────────────────────────────────────
   qrActive: boolean;
@@ -174,6 +175,7 @@ export function defaultOverlayState(): OverlayState {
     guestScale: 100,
     subChartScale: 100,
     breakVideoUrl: "",
+    breakVideoMode: "live-bg",
     qrActive: false,
     qrUrl: "",
     qrSize: 160,
@@ -533,6 +535,20 @@ export class OverlayRenderer {
 
     // ── BACKGROUND PIPE ──
     if (this.renderMode === "bg") {
+      if (this.state.breakActive) {
+        const mode = this.state.breakVideoMode ?? "live-bg";
+        if (mode === "fullscreen") {
+          this.ctx.fillStyle = "#000";
+          this.ctx.fillRect(0, 0, this.W, this.H);
+          return this.toRawRGBA();
+        }
+        if (mode === "gradient-bg") {
+          this.withPanelAlpha(1, () => this.drawBackground());
+          return this.toRawRGBA();
+        }
+        // "live-bg": transparent — live stream visible in letterbox bars
+        return this.toRawRGBA();
+      }
       const target = this.state.bgGradientActive ? (this.state.bgGradientOpacity ?? 1) : 0;
       this.alphas.bgGrad = this.stepAlpha(this.alphas.bgGrad, target);
       this.withPanelAlpha(this.alphas.bgGrad, () => this.drawBackground());
@@ -1841,41 +1857,121 @@ export class OverlayRenderer {
     }
   }
 
+  private fillRoundRect(x: number, y: number, w: number, h: number, r: number): void {
+    const { ctx } = this;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private fillTopRoundRect(x: number, y: number, w: number, h: number, r: number): void {
+    const { ctx } = this;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private fillBottomRoundRect(x: number, y: number, w: number, h: number, r: number): void {
+    const { ctx } = this;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   private drawQR(): void {
     const { ctx, W, H, state } = this;
     if (!state.qrUrl) return;
     const matrix = this.getQrMatrix(state.qrUrl);
     if (!matrix) return;
 
+    const t = this.elapsed();
     const size = state.qrSize ?? 160;
     const n = matrix.length;
     const cellSize = size / n;
-    const pad = 10;
-    const totalSize = size + pad * 2;
+    const pad = Math.max(8, Math.round(size * 0.055));
+    const labelH = Math.round(size * 0.24);
+    const cornerR = Math.round(size * 0.09);
+    const totalW = size + pad * 2;
+    const totalH = size + pad * 2 + labelH;
 
     const pos = state.qrPosition ?? { x: 88, y: 10 };
     const cx = this.px(pos.x, W);
     const cy = this.px(pos.y, H);
-    const left = cx - totalSize / 2;
-    const top = cy - totalSize / 2;
 
-    // White background
-    ctx.fillStyle = "white";
-    ctx.fillRect(left, top, totalSize, totalSize);
+    const bob = Math.sin(t * 1.1) * 2.5;
 
-    // Black QR cells
-    ctx.fillStyle = "black";
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+
+    const left = -Math.round(totalW / 2);
+    const top = -Math.round(totalH / 2);
+
+    // Drop shadow
+    ctx.shadowColor = "rgba(0,0,0,0.45)";
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 5;
+
+    // Buy Me a Coffee orange background
+    ctx.fillStyle = "#FF813F";
+    this.fillRoundRect(left, top, totalW, totalH, cornerR);
+
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // Header tint
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    this.fillTopRoundRect(left, top, totalW, labelH, cornerR);
+
+    // Label: ☕ Buy Me a Coffee
+    const fontSize = Math.max(11, Math.round(labelH * 0.33));
+    ctx.fillStyle = "#fff";
+    ctx.font = `800 ${fontSize}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("\u2615  Buy Me a Coffee", 0, top + Math.round(labelH / 2));
+
+    // White QR panel
+    const qrTop = top + labelH;
+    ctx.fillStyle = "#fff";
+    this.fillBottomRoundRect(left + 2, qrTop, totalW - 4, size + pad * 2, cornerR - 2);
+
+    // Dark QR cells
+    ctx.fillStyle = "#1a1a1a";
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         if (matrix[r][c]) {
-          ctx.fillRect(
-            left + pad + c * cellSize,
-            top + pad + r * cellSize,
-            cellSize,
-            cellSize,
-          );
+          const cellX = left + 2 + pad + Math.round(c * cellSize);
+          const cellY = qrTop + pad + Math.round(r * cellSize);
+          const cs = Math.max(1, Math.ceil(cellSize));
+          ctx.fillRect(cellX, cellY, cs, cs);
         }
       }
     }
+
+    ctx.restore();
   }
 }

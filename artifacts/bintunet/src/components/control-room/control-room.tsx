@@ -56,6 +56,7 @@ interface BroadcastState {
   breakText: string;
   breakStyle: string;
   breakVideoUrl: string;
+  breakVideoMode: "fullscreen" | "live-bg" | "gradient-bg";
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
@@ -439,6 +440,40 @@ function BreakPanel({
         <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => localUpdate({ breakStyle: s })} />
       </div>
 
+      {bs.breakStyle === "Video Play" && (
+        <div>
+          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Video Background Mode</div>
+          <div style={{ display: "flex", gap: 6 }}>
+            {([
+              { mode: "fullscreen" as const, icon: "⬛", label: "Full Screen" },
+              { mode: "live-bg" as const, icon: "📹", label: "Live BG" },
+              { mode: "gradient-bg" as const, icon: "🎨", label: "Gradient BG" },
+            ] as const).map(({ mode, icon, label }) => (
+              <button
+                key={mode}
+                onClick={() => localUpdate({ breakVideoMode: mode })}
+                style={{
+                  flex: 1, padding: "9px 6px", borderRadius: 10, fontSize: 10, fontWeight: 700,
+                  border: `1px solid ${bs.breakVideoMode === mode ? "#f59e0b" : "rgba(255,255,255,0.1)"}`,
+                  background: bs.breakVideoMode === mode ? "rgba(245,158,11,0.14)" : "rgba(255,255,255,0.04)",
+                  color: bs.breakVideoMode === mode ? "#fcd34d" : "rgba(255,255,255,0.5)",
+                  cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 5,
+                  transition: "all 0.18s ease",
+                }}
+              >
+                <span style={{ fontSize: 16 }}>{icon}</span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div style={{ marginTop: 6, fontSize: 10, color: "rgba(255,255,255,0.3)", lineHeight: 1.5 }}>
+            {bs.breakVideoMode === "fullscreen" && "Black bars surround video — no live stream visible."}
+            {bs.breakVideoMode === "live-bg" && "Live stream shows through transparent letterbox bars."}
+            {bs.breakVideoMode === "gradient-bg" && "Animated gradient fills the letterbox bars behind video."}
+          </div>
+        </div>
+      )}
+
       <SectionDivider label="Break Video (optional)" />
       <div style={{ color: "rgba(255,255,255,0.45)", fontSize: 11, lineHeight: 1.5 }}>
         Play a video during the break on this dashboard preview. Paste a public URL or upload a file (MP4, WebM, MOV — up to 500 MB).
@@ -532,6 +567,7 @@ function BreakPanel({
             breakText: bs.breakText,
             breakStyle: bs.breakStyle,
             breakVideoUrl: bs.breakVideoUrl,
+            breakVideoMode: bs.breakVideoMode,
           })}
           onDeactivate={() => stopOverlay({ breakActive: false })}
         />
@@ -556,7 +592,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     newsPosition: { x: 0, y: 95 },
     adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
     adPosition: { x: 0, y: 0 },
-    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown", breakVideoUrl: "",
+    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown", breakVideoUrl: "", breakVideoMode: "live-bg",
     chatStyle: "TV",
     statsActive: true, statsPosition: { x: 2, y: 2 },
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
@@ -585,6 +621,8 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     qrSize: 160,
     qrPosition: { x: 88, y: 10 },
   });
+  const volDebRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const qrPosDebRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Per-element countdown: key → seconds remaining
   const [countdowns, setCountdowns] = useState<Record<string, number>>({});
@@ -1598,7 +1636,11 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               {/* Position sliders */}
               <PositionSliders
                 pos={bs.qrPosition}
-                onChange={(p) => localUpdate({ qrPosition: p })}
+                onChange={(p) => {
+                  localUpdate({ qrPosition: p });
+                  if (qrPosDebRef.current) clearTimeout(qrPosDebRef.current);
+                  qrPosDebRef.current = setTimeout(() => update({ qrSize: bs.qrSize, qrPosition: p }), 600);
+                }}
                 label="Position on Screen"
                 accent="#06b6d4"
               />
@@ -1667,8 +1709,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     type="range"
                     min={0} max={100} step={1}
                     value={bs.globalStreamVolume}
-                    onChange={(e) => setBs((prev) => ({ ...prev, globalStreamVolume: Number(e.target.value) }))}
-                    onPointerUp={(e) => update({ globalStreamVolume: Number((e.target as HTMLInputElement).value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setBs((prev) => ({ ...prev, globalStreamVolume: v }));
+                      if (volDebRef.current) clearTimeout(volDebRef.current);
+                      volDebRef.current = setTimeout(() => update({ globalStreamVolume: v }), 900);
+                    }}
                     style={{ flex: 1, accentColor: "#a78bfa", cursor: "pointer" }}
                   />
                   <span style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", width: 38, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>

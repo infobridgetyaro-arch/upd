@@ -18,6 +18,7 @@ interface ChatMessage {
   isMember: boolean;
   isModerator: boolean;
   isOwner: boolean;
+  superChatAmount: string | null;
 }
 
 const statsCache = new Map<string, ChannelStats>();
@@ -144,6 +145,7 @@ export async function fetchLiveChat(streamId: string, chatId: string): Promise<C
       isMember: item.authorDetails?.isChatSponsor ?? false,
       isModerator: item.authorDetails?.isChatModerator ?? false,
       isOwner: item.authorDetails?.isChatOwner ?? false,
+      superChatAmount: item.snippet?.superChatDetails?.amountDisplayString ?? null,
     }));
 
     // Cache the result so rapid/overlapping calls return instantly
