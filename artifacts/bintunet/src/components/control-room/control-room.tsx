@@ -96,6 +96,9 @@ interface BroadcastState {
   guestScale: number;
   subChartScale: number;
   globalStreamVolume: number;
+  qrActive: boolean;
+  qrUrl: string;
+  qrSize: number;
 }
 
 interface ControlRoomProps {
@@ -104,7 +107,7 @@ interface ControlRoomProps {
   streamChat: Record<string, ChatMessage[]>;
 }
 
-type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg" | "alerts" | "mic";
+type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg" | "alerts" | "mic" | "qr";
 type EditMode = "desktop" | "mobile";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] = [
@@ -117,6 +120,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
   { id: "break",  label: "Break",     icon: <Coffee size={13} />,        accent: "#f59e0b" },
   { id: "bg",     label: "BG",        icon: <Image size={13} />,         accent: "#fb7185" },
   { id: "mic",    label: "Mic",       icon: <Mic size={13} />,           accent: "#10b981" },
+  { id: "qr",    label: "QR",        icon: <span style={{ fontSize: 11 }}>▣</span>, accent: "#06b6d4" },
 ];
 
 const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl", "Pop-up", "Scroll Banner"] as const;
@@ -514,7 +518,7 @@ function BreakPanel({
         </div>
       )}
       <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
-        Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.{bs.breakVideoUrl ? " Video breaks switch the source (~300 ms)." : " Text-only breaks apply without interrupting the stream."}
+        Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning. The live stream is never reconnected — video is composited on top.
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <ToggleButton
@@ -575,6 +579,9 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     guestScale: 100,
     subChartScale: 100,
     globalStreamVolume: 100,
+    qrActive: false,
+    qrUrl: "",
+    qrSize: 160,
   });
 
   // Per-element countdown: key → seconds remaining
@@ -1488,6 +1495,86 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
               <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(251,113,133,0.06)", border: "1px solid rgba(251,113,133,0.15)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.6 }}>
                 The gradient fills the background pipe behind the video. It is visible in letterbox bars (e.g. when a portrait source is streamed to a landscape output). Break screens always cover the entire frame and take precedence.
+              </div>
+            </div>
+          )}
+
+          {/* ── QR Code tab ─────────────────────────────────────────────── */}
+          {activeTab === "qr" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.6 }}>
+                Burn a scannable QR code into the live stream. Viewers watching on YouTube can scan it to visit any URL — your shop, social, or link-in-bio.
+              </div>
+
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>URL</div>
+                <input
+                  type="text"
+                  value={bs.qrUrl}
+                  onChange={(e) => localUpdate({ qrUrl: e.target.value })}
+                  placeholder="https://your-link-here.com"
+                  style={{
+                    width: "100%", boxSizing: "border-box",
+                    padding: "8px 10px", borderRadius: 8, fontSize: 12,
+                    background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)",
+                    color: "#fff", outline: "none",
+                  }}
+                />
+              </div>
+
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>
+                  Size — {bs.qrSize}px
+                </div>
+                <input
+                  type="range" min={80} max={300} step={10}
+                  value={bs.qrSize}
+                  onChange={(e) => localUpdate({ qrSize: Number(e.target.value) })}
+                  style={{ width: "100%", accentColor: "#06b6d4", cursor: "pointer" }}
+                />
+              </div>
+
+              {bs.qrUrl && (
+                <div style={{ display: "flex", justifyContent: "center", padding: 16, borderRadius: 10, background: "#fff" }}>
+                  <img
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(bs.qrUrl)}`}
+                    alt="QR preview"
+                    style={{ width: 180, height: 180, display: "block" }}
+                  />
+                </div>
+              )}
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  onClick={() => {
+                    if (bs.qrActive) {
+                      update({ qrActive: false });
+                    } else {
+                      update({ qrActive: true, qrUrl: bs.qrUrl, qrSize: bs.qrSize });
+                    }
+                  }}
+                  disabled={!bs.qrUrl && !bs.qrActive}
+                  style={{
+                    padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                    border: `1px solid ${bs.qrActive ? "#06b6d4" : "rgba(255,255,255,0.15)"}`,
+                    background: bs.qrActive ? "rgba(6,182,212,0.15)" : "rgba(255,255,255,0.05)",
+                    color: bs.qrActive ? "#67e8f9" : "rgba(255,255,255,0.55)",
+                    opacity: (!bs.qrUrl && !bs.qrActive) ? 0.4 : 1,
+                    transition: "all 0.2s ease",
+                  }}
+                >
+                  {bs.qrActive ? "▣ Hide QR" : "▣ Show on Stream"}
+                </button>
+                {bs.qrActive && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 999, background: "rgba(6,182,212,0.12)", border: "1px solid rgba(6,182,212,0.25)" }}>
+                    <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#06b6d4", animation: "cr-pulse 1s infinite" }} />
+                    <span style={{ fontSize: 10, fontWeight: 700, color: "#06b6d4" }}>LIVE</span>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(6,182,212,0.05)", border: "1px solid rgba(6,182,212,0.12)", fontSize: 11, color: "rgba(255,255,255,0.35)", lineHeight: 1.6 }}>
+                The QR code is burned into the stream canvas via the overlay renderer — no stream restart needed. Appears top-right by default.
               </div>
             </div>
           )}

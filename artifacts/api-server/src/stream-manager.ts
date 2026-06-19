@@ -98,14 +98,12 @@ export function updateStreamVolume(vol: number): void {
   ids.forEach((streamId) => hardKillAndRestart(streamId, 200));
 }
 
-// Break video file paths (persisted across restarts for the duration of a break)
-const breakVideoFiles = new Map<string, string>(); // streamId → absolute file path
-
 interface StreamProcess {
   ffmpegProcess?: ChildProcess;
   bgRenderer?: OverlayRenderer;
   uiRenderer?: OverlayRenderer;
   micPipe?: MicAudioPipe;
+  breakDecoder?: ChildProcess;   // secondary FFmpeg decoding break video → pipe:4 RGBA frames
   muted: boolean;
   autoRestart: boolean;
   watchdog?: NodeJS.Timeout;
@@ -206,63 +204,42 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const nowBreakActive = currentOverlayState.breakActive;
   const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
 
-  // ── Break video transitions ──────────────────────────────────────────────
+  // ── Break video transitions — NO reconnection ────────────────────────────
+  // Instead of killing/restarting FFmpeg, we spawn a secondary decoder that
+  // pipes RGBA frames into the UI overlay (pipe:4). The live stream continues.
   if (nowBreakActive && nowBreakVideoUrl && (!prevBreakActive || !prevBreakVideoUrl)) {
-    // Break just activated (or video URL was added while break was already active).
-    // Supports both uploaded local files (/api/uploads/…) and public HTTP/HTTPS URLs.
     const isRemoteUrl = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
+    const streamIds = [...activeStreams.keys()];
 
     if (isRemoteUrl && isYouTubeUrl(nowBreakVideoUrl)) {
-      // YouTube URLs can't be played directly by FFmpeg — extract the real stream URL via yt-dlp
       logger.info({ url: nowBreakVideoUrl }, "Break video is YouTube — extracting direct URL via yt-dlp");
-      const streamIds = [...activeStreams.keys()];
       getYouTubeStreamUrl(nowBreakVideoUrl)
         .then((directUrl) => {
-          logger.info({ directUrl }, "YouTube break video URL resolved");
-          streamIds.forEach((streamId) => {
-            if (activeStreams.has(streamId)) {
-              breakVideoFiles.set(streamId, directUrl);
-              hardKillAndRestart(streamId, 300);
-            }
-          });
+          logger.info({ directUrl }, "YouTube break video URL resolved — starting decoder");
+          streamIds.forEach((id) => { if (activeStreams.has(id)) startBreakDecoder(id, directUrl); });
         })
         .catch((err) => {
           logger.error({ err: err.message }, "Failed to extract YouTube break video URL");
-          streamIds.forEach((streamId) => {
-            sendLog(streamId, `Break video error: ${err.message}`);
-          });
+          streamIds.forEach((id) => sendLog(id, `Break video error: ${err.message}`));
         });
     } else if (isRemoteUrl) {
-      // FFmpeg can stream from HTTP/HTTPS directly — no local file needed.
-      const breakSrc = nowBreakVideoUrl;
-      logger.info({ url: nowBreakVideoUrl }, "Break video activated with remote URL");
-      const streamIds = [...activeStreams.keys()];
-      streamIds.forEach((streamId) => {
-        breakVideoFiles.set(streamId, breakSrc);
-        hardKillAndRestart(streamId, 300);
-      });
+      logger.info({ url: nowBreakVideoUrl }, "Break video activated — starting decoder (no reconnection)");
+      streamIds.forEach((id) => startBreakDecoder(id, nowBreakVideoUrl));
     } else {
       const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
       const filePath = path.join(process.cwd(), "uploads", filename);
       if (fs.existsSync(filePath)) {
-        logger.info({ filePath }, "Break video activated — restarting active streams");
-        const streamIds = [...activeStreams.keys()];
-        streamIds.forEach((streamId) => {
-          breakVideoFiles.set(streamId, filePath);
-          hardKillAndRestart(streamId, 300);
-        });
+        logger.info({ filePath }, "Break video activated — starting decoder (no reconnection)");
+        streamIds.forEach((id) => startBreakDecoder(id, filePath));
       } else {
         logger.warn({ filePath }, "Break video file not found on disk");
       }
     }
   } else if (!nowBreakActive && prevBreakActive && prevBreakVideoUrl) {
-    // Break ended — clear break video and restart with the original live source
+    // Break ended — stop decoders, resume normal UI overlay rendering
     const streamIds = [...activeStreams.keys()];
-    streamIds.forEach((streamId) => {
-      breakVideoFiles.delete(streamId);
-      hardKillAndRestart(streamId, 300, true /* forceNewUrl */);
-    });
-    logger.info("Break ended — restarting streams with live source");
+    streamIds.forEach((id) => stopBreakDecoder(id));
+    logger.info("Break ended — decoders stopped, live source visible again");
   }
 
   activeStreams.forEach((proc) => {
@@ -277,7 +254,6 @@ function buildFFmpegArgs(
   outputs: string[],
   sourceType: string,
   streamVolume = 100,
-  breakVideoFile?: string,
 ): string[] {
   const fps = parseInt(stream.fps);
   const isVertical = stream.ratio === "mobile";
@@ -298,31 +274,19 @@ function buildFFmpegArgs(
     bitrate = "800k"; maxrate = "1000k"; bufsize = "800k";
   }
 
-  // When a break video file is provided it replaces the live source as input 0.
   // Browser camera (__browser__) reads from stdin (pipe:0).
   // ALL non-browser camera sources (local v4l2/avfoundation devices AND RTSP/HTTP
   // cameras) are treated as "no guaranteed audio track".  Using the local-camera
   // audio path (silence fallback + mic only) prevents the FFmpeg filter graph from
   // failing with "Stream specifier 0:a matches no streams" on cameras that have no
   // audio track (which is the majority of IP/RTSP cameras).
-  const isBrowserCamera = !breakVideoFile && sourceType === "camera" && inputUrl === "__browser__";
-  const isLocalCamera =
-    !breakVideoFile &&
-    !isBrowserCamera &&
-    sourceType === "camera";
+  const isBrowserCamera = sourceType === "camera" && inputUrl === "__browser__";
+  const isLocalCamera = !isBrowserCamera && sourceType === "camera";
 
   const args: string[] = ["-loglevel", "info"];
 
-  // ── Input 0: live source (or break video override, or browser camera) ─────
-  if (breakVideoFile) {
-    // ── Break video: loop the uploaded file as the primary input ─────────────
-    args.push(
-      "-stream_loop", "-1",
-      "-re",
-      "-thread_queue_size", "4096",
-      "-i", breakVideoFile,
-    );
-  } else if (isBrowserCamera) {
+  // ── Input 0: live source (or browser camera) ──────────────────────────────
+  if (isBrowserCamera) {
     // ── Browser camera: read stream from stdin (pipe:0) ──────────────────────
     // MediaRecorder sends binary chunks via WebSocket; the backend pipes them to
     // FFmpeg stdin.  Omit -f so FFmpeg auto-detects the container — this covers
@@ -473,11 +437,9 @@ function buildFFmpegArgs(
     ].join(";");
   }
 
-  // Break video: fill/crop so tall portrait clips span full width.
-  // Live sources: letterbox so no content is cropped.
-  const videoSrcFilter = breakVideoFile
-    ? `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=increase,crop=${scaleW}:${scaleH},format=yuva420p,setsar=1[_src]`
-    : `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`;
+  // Live source is always letterboxed — no cropping, transparent bars let gradient show through.
+  // Break video is handled as a pipe:4 overlay (startBreakDecoder), not by changing input 0.
+  const videoSrcFilter = `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`;
 
   const filterGraph = [
     videoSrcFilter,
@@ -594,8 +556,84 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
     proc.micPipe.stop();
     activeMicPipes.delete(proc.micPipe);
   }
+  if (proc.breakDecoder) {
+    try { proc.breakDecoder.kill("SIGKILL"); } catch {}
+    proc.breakDecoder = undefined;
+  }
   browserCameraPipes.delete(streamId);
   browserCameraBuffers.delete(streamId);
+}
+
+// ── Break video decoder ────────────────────────────────────────────────────────
+// Spawns a secondary FFmpeg that decodes the break video to raw RGBA frames at 10fps
+// and pipes them to the uiRenderer (pipe:4). The live stream (main FFmpeg) is never
+// restarted — no reconnection, no viewer drop.
+//
+// The break video is letterboxed (scale=decrease + pad) with transparent bars so the
+// gradient background (pipe:3) shows through the empty areas around the video.
+function startBreakDecoder(streamId: string, videoPath: string) {
+  const proc = activeStreams.get(streamId);
+  if (!proc?.uiRenderer) return;
+
+  const stream = storage.getStream(streamId);
+  const isVertical = stream?.ratio === "mobile";
+  const w = isVertical ? 480 : 854;
+  const h = isVertical ? 854 : 480;
+  const frameBytes = w * h * 4;
+
+  // Stop any existing decoder first
+  if (proc.breakDecoder) {
+    try { proc.breakDecoder.kill("SIGKILL"); } catch {}
+    proc.breakDecoder = undefined;
+  }
+
+  const decoder = spawn("ffmpeg", [
+    "-stream_loop", "-1",
+    "-re",
+    "-i", videoPath,
+    // Letterbox with transparent bars — gradient background shows through the bars
+    "-vf", `scale=${w}:${h}:force_original_aspect_ratio=decrease,` +
+           `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+    "-f", "rawvideo",
+    "-pix_fmt", "rgba",
+    "-r", "10",
+    "-an",
+    "pipe:1",
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+
+  let accumulated = Buffer.alloc(0);
+
+  decoder.stdout?.on("data", (chunk: Buffer) => {
+    accumulated = Buffer.concat([accumulated, chunk]);
+    while (accumulated.length >= frameBytes) {
+      // Make a copy so the slice is not tied to a large accumulated buffer
+      const frame = Buffer.from(accumulated.subarray(0, frameBytes));
+      accumulated = accumulated.subarray(frameBytes);
+      proc.uiRenderer?.setExternalFrame(frame);
+    }
+  });
+
+  decoder.stderr?.on("data", () => {}); // suppress decoder stderr
+
+  decoder.on("exit", (code, signal) => {
+    if (signal !== "SIGKILL" && code !== 0 && code !== null) {
+      logger.warn({ streamId, code }, "Break video decoder exited unexpectedly");
+    }
+  });
+
+  proc.breakDecoder = decoder;
+  sendLog(streamId, `Break video active — no stream reconnection`);
+}
+
+function stopBreakDecoder(streamId: string) {
+  const proc = activeStreams.get(streamId);
+  if (!proc) return;
+  if (proc.breakDecoder) {
+    try { proc.breakDecoder.kill("SIGKILL"); } catch {}
+    proc.breakDecoder = undefined;
+  }
+  proc.uiRenderer?.setExternalFrame(null);
+  sendLog(streamId, `Break ended — live source resumed (no reconnection)`);
 }
 
 export async function startStream(streamId: string, reuseUrl = false, keepStatus = false) {
@@ -622,11 +660,7 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
   if (!keepStatus) sendStatus(streamId, "reconnecting");
 
   try {
-    const bvFile = breakVideoFiles.get(streamId);
-
-    if (bvFile) {
-      sendLog(streamId, `Source: Break video — ${path.basename(bvFile)}`);
-    } else if (sourceType === "tiktok") {
+    if (sourceType === "tiktok") {
       sendLog(streamId, `Fetching TikTok live stream for @${stream.tiktokUsername}...`);
     } else if (sourceType === "youtube") {
       sendLog(streamId, `Fetching YouTube stream URL for: ${stream.youtubeSourceUrl}...`);
@@ -646,13 +680,11 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       return;
     }
 
-    if (!bvFile) {
-      if (sourceType === "tiktok") {
-        const inputType = inputUrl.includes(".m3u8") ? "HLS" : "FLV";
-        sendLog(streamId, `Using ${inputType} stream input`);
-      } else if (sourceType === "youtube") {
-        sendLog(streamId, `YouTube stream URL resolved`);
-      }
+    if (sourceType === "tiktok") {
+      const inputType = inputUrl.includes(".m3u8") ? "HLS" : "FLV";
+      sendLog(streamId, `Using ${inputType} stream input`);
+    } else if (sourceType === "youtube") {
+      sendLog(streamId, `YouTube stream URL resolved`);
     }
 
     const outputs: string[] = [];
@@ -665,7 +697,7 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       sendLog(streamId, `Output: Facebook`);
     }
 
-    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume, bvFile);
+    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume);
     sendLog(streamId, `Launching FFmpeg (1s GOP, 5s RTMP timeout, stall watchdog active)...`);
 
     // stdio[0] = stdin (pipe:0) — used for browser camera WebM stream

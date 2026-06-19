@@ -93,6 +93,10 @@ interface BroadcastState {
   guestScale: number;
   subChartScale: number;
   globalStreamVolume: number;
+  // QR code overlay
+  qrActive: boolean;
+  qrUrl: string;
+  qrSize: number;
 }
 
 let broadcastState: BroadcastState = {
@@ -152,6 +156,9 @@ let broadcastState: BroadcastState = {
   guestScale: 100,
   subChartScale: 100,
   globalStreamVolume: 100,
+  qrActive: false,
+  qrUrl: "",
+  qrSize: 160,
 };
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -578,6 +585,10 @@ export async function registerBintunetRoutes(
       adScale:                broadcastState.adScale,
       guestScale:             broadcastState.guestScale,
       subChartScale:          broadcastState.subChartScale,
+      qrActive:               broadcastState.qrActive,
+      qrUrl:                  broadcastState.qrUrl,
+      qrSize:                 broadcastState.qrSize,
+      qrPosition:             { x: 88, y: 10 },
     });
     res.json(broadcastState);
   });

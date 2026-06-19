@@ -1,5 +1,6 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { Readable } from "stream";
+import QRCode from "qrcode";
 
 export interface OverlayPosition {
   x: number; // 0–100 % from left
@@ -106,6 +107,12 @@ export interface OverlayState {
 
   // ── Break video ──────────────────────────────────────────────────────────
   breakVideoUrl: string;
+
+  // ── QR code overlay ───────────────────────────────────────────────────────
+  qrActive: boolean;
+  qrUrl: string;
+  qrSize: number;
+  qrPosition: OverlayPosition;
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -167,6 +174,10 @@ export function defaultOverlayState(): OverlayState {
     guestScale: 100,
     subChartScale: 100,
     breakVideoUrl: "",
+    qrActive: false,
+    qrUrl: "",
+    qrSize: 160,
+    qrPosition: { x: 88, y: 10 },
   };
 }
 
@@ -212,7 +223,15 @@ export class OverlayRenderer {
     subAlert:  0,
     subChart:  0,
     bgGrad:    0,
+    qr:        0,
   };
+
+  // External frame: when set, replaces canvas rendering (used for break video decoder)
+  private externalFrame: Buffer | null = null;
+
+  // QR code matrix cache
+  private qrMatrix: boolean[][] | null = null;
+  private cachedQrUrl = "";
 
   private _panelAlpha = 1;
 
@@ -312,7 +331,8 @@ export class OverlayRenderer {
       if (!this.running) return;
       const tickStart = Date.now();
       try {
-        const buf = this.renderFrame();
+        // Use external frame (break video) when available; otherwise render canvas.
+        const buf = this.externalFrame !== null ? this.externalFrame : this.renderFrame();
         // write() returns false when the OS pipe buffer to FFmpeg is full.
         // Once() is self-removing, so listeners never accumulate.
         if (!dest.write(buf)) {
@@ -328,6 +348,16 @@ export class OverlayRenderer {
       this.timer = setTimeout(tick, Math.max(0, intervalMs - elapsed));
     };
     tick();
+  }
+
+  /**
+   * Set an external RGBA frame buffer to forward directly to FFmpeg instead of
+   * rendering canvas. Used by the break-video decoder to overlay video frames
+   * on pipe:4 without restarting the main FFmpeg process.
+   * Pass null to resume normal canvas rendering.
+   */
+  setExternalFrame(frame: Buffer | null): void {
+    this.externalFrame = frame;
   }
 
   stop() {
@@ -538,6 +568,7 @@ export class OverlayRenderer {
     this.alphas.subAlert  = this.stepAlpha(this.alphas.subAlert,  subAlertWant);
     this.alphas.subChart  = this.stepAlpha(this.alphas.subChart,  this.state.subChartActive && this.state.subChartData.length >= 2 && !!this.state.subs && !this.state.breakActive ? 1 : 0);
     this.alphas.break     = this.stepAlpha(this.alphas.break,     wantBreak);
+    this.alphas.qr        = this.stepAlpha(this.alphas.qr,        this.state.qrActive && !!this.state.qrUrl ? 1 : 0);
 
     const { state } = this;
     this.withPanelAlpha(this.alphas.ad        * nonBreak, () => this.withScaleAt(state.adPosition, state.mobileAdPosition, state.adScale ?? 100, () => this.drawAd()));
@@ -550,6 +581,7 @@ export class OverlayRenderer {
     this.withPanelAlpha(this.alphas.superChat,            () => this.drawSuperChatNotification(activeSuperChat!, t));
     this.withPanelAlpha(this.alphas.subAlert,             () => this.drawSubAlert(t));
     this.withPanelAlpha(this.alphas.break,                () => this.drawBreak(t));
+    this.withPanelAlpha(this.alphas.qr,                   () => this.drawQR());
 
     return this.toRawRGBA();
   }
@@ -1733,5 +1765,67 @@ export class OverlayRenderer {
     ctx.font = `${Math.round(fs * 0.23)}px sans-serif`;
     ctx.fillStyle = "rgba(255,255,255,0.45)";
     ctx.fillText(state.breakText, W / 2, H / 2 + fs * 0.85);
+  }
+
+  // ── QR Code overlay ──────────────────────────────────────────────────────
+
+  private getQrMatrix(url: string): boolean[][] | null {
+    if (!url) return null;
+    if (url === this.cachedQrUrl && this.qrMatrix) return this.qrMatrix;
+    try {
+      const data = QRCode.create(url, { errorCorrectionLevel: "M" });
+      const size = data.modules.size;
+      const matrix: boolean[][] = [];
+      for (let r = 0; r < size; r++) {
+        const row: boolean[] = [];
+        for (let c = 0; c < size; c++) {
+          row.push(!!data.modules.get(r, c));
+        }
+        matrix.push(row);
+      }
+      this.cachedQrUrl = url;
+      this.qrMatrix = matrix;
+      return matrix;
+    } catch {
+      return null;
+    }
+  }
+
+  private drawQR(): void {
+    const { ctx, W, H, state } = this;
+    if (!state.qrUrl) return;
+    const matrix = this.getQrMatrix(state.qrUrl);
+    if (!matrix) return;
+
+    const size = state.qrSize ?? 160;
+    const n = matrix.length;
+    const cellSize = size / n;
+    const pad = 10;
+    const totalSize = size + pad * 2;
+
+    const pos = state.qrPosition ?? { x: 88, y: 10 };
+    const cx = this.px(pos.x, W);
+    const cy = this.px(pos.y, H);
+    const left = cx - totalSize / 2;
+    const top = cy - totalSize / 2;
+
+    // White background
+    ctx.fillStyle = "white";
+    ctx.fillRect(left, top, totalSize, totalSize);
+
+    // Black QR cells
+    ctx.fillStyle = "black";
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (matrix[r][c]) {
+          ctx.fillRect(
+            left + pad + c * cellSize,
+            top + pad + r * cellSize,
+            cellSize,
+            cellSize,
+          );
+        }
+      }
+    }
   }
 }
