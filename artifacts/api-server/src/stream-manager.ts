@@ -122,6 +122,11 @@ interface CachedUrl {
 const URL_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const urlCache = new Map<string, CachedUrl>();
 
+// ── Break video overrides: when a break is active with a video URL, the stream
+//    restarts using this URL as its input source (replaces TikTok/YouTube live).
+//    Cleared when break ends, triggering another restart back to live source.
+const breakVideoOverrides = new Map<string, string>();
+
 function getCachedUrl(streamId: string): CachedUrl | null {
   const entry = urlCache.get(streamId);
   if (!entry) return null;
@@ -205,42 +210,63 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const nowBreakActive = currentOverlayState.breakActive;
   const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
 
-  // ── Break video transitions — NO reconnection ────────────────────────────
-  // Instead of killing/restarting FFmpeg, we spawn a secondary decoder that
-  // pipes RGBA frames into the UI overlay (pipe:4). The live stream continues.
-  if (nowBreakActive && nowBreakVideoUrl && (!prevBreakActive || !prevBreakVideoUrl)) {
-    const isRemoteUrl = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
-    const streamIds = [...activeStreams.keys()];
+  // ── Break video transitions — restart FFmpeg with break video as input ──────
+  // When break activates with a video URL, the stream restarts using that video
+  // as the actual FFmpeg source input. No secondary decoder needed — the break
+  // video is natively handled by FFmpeg, looped indefinitely.
+  // When break ends, clear the override and restart to restore the live source.
+  const breakVideoChanged =
+    (nowBreakActive && nowBreakVideoUrl) &&
+    (!prevBreakActive || nowBreakVideoUrl !== prevBreakVideoUrl);
+  const breakJustEnded = !nowBreakActive && prevBreakActive;
 
-    if (isRemoteUrl && isYouTubeUrl(nowBreakVideoUrl)) {
-      logger.info({ url: nowBreakVideoUrl }, "Break video is YouTube — extracting direct URL via yt-dlp");
+  if (breakVideoChanged) {
+    const streamIds = [...activeStreams.keys()];
+    const isHTTP = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
+
+    const applyOverrideAndRestart = (resolvedUrl: string) => {
+      streamIds.forEach((id) => {
+        if (!activeStreams.has(id)) return;
+        breakVideoOverrides.set(id, resolvedUrl);
+        sendLog(id, `Break video: switching input to video file...`);
+        hardKillAndRestart(id, 200, false, true);
+      });
+    };
+
+    if (isHTTP && isYouTubeUrl(nowBreakVideoUrl)) {
+      logger.info({ url: nowBreakVideoUrl }, "Break video is YouTube — resolving direct URL");
+      streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL...`));
       getYouTubeStreamUrl(nowBreakVideoUrl)
-        .then((directUrl) => {
-          logger.info({ directUrl }, "YouTube break video URL resolved — starting decoder");
-          streamIds.forEach((id) => { if (activeStreams.has(id)) startBreakDecoder(id, directUrl); });
-        })
+        .then(applyOverrideAndRestart)
         .catch((err) => {
-          logger.error({ err: err.message }, "Failed to extract YouTube break video URL");
+          logger.error({ err: err.message }, "Break video URL resolution failed");
           streamIds.forEach((id) => sendLog(id, `Break video error: ${err.message}`));
         });
-    } else if (isRemoteUrl) {
-      logger.info({ url: nowBreakVideoUrl }, "Break video activated — starting decoder (no reconnection)");
-      streamIds.forEach((id) => startBreakDecoder(id, nowBreakVideoUrl));
+    } else if (isHTTP) {
+      applyOverrideAndRestart(nowBreakVideoUrl);
     } else {
+      // Local upload — resolve from uploads directory
       const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
       const filePath = path.join(process.cwd(), "uploads", filename);
       if (fs.existsSync(filePath)) {
-        logger.info({ filePath }, "Break video activated — starting decoder (no reconnection)");
-        streamIds.forEach((id) => startBreakDecoder(id, filePath));
+        applyOverrideAndRestart(filePath);
       } else {
         logger.warn({ filePath }, "Break video file not found on disk");
+        streamIds.forEach((id) => sendLog(id, `Break video: file not found — ${filename}`));
       }
     }
-  } else if (!nowBreakActive && prevBreakActive && prevBreakVideoUrl) {
-    // Break ended — stop decoders, resume normal UI overlay rendering
+  } else if (breakJustEnded) {
+    // Break ended — clear overrides and restart back to live source
     const streamIds = [...activeStreams.keys()];
-    streamIds.forEach((id) => stopBreakDecoder(id));
-    logger.info("Break ended — decoders stopped, live source visible again");
+    const hadVideoOverride = streamIds.some((id) => breakVideoOverrides.has(id));
+    streamIds.forEach((id) => breakVideoOverrides.delete(id));
+    if (hadVideoOverride) {
+      logger.info("Break ended — restoring live source");
+      streamIds.forEach((id) => {
+        sendLog(id, `Break ended — restoring live source...`);
+        hardKillAndRestart(id, 200, true, true); // forceNewUrl=true re-resolves TikTok/YouTube
+      });
+    }
   }
 
   // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter
@@ -330,6 +356,26 @@ function buildFFmpegArgs(
       } else {
         args.push("-f", "v4l2", "-framerate", String(fps), "-thread_queue_size", "4096", "-i", inputUrl);
       }
+    }
+  } else if (sourceType === "break") {
+    // Break video — loop indefinitely as a replacement for the live source
+    const isHttp = inputUrl.startsWith("http://") || inputUrl.startsWith("https://");
+    if (isHttp) {
+      args.push(
+        "-stream_loop", "-1",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_on_network_error", "1",
+        "-reconnect_delay_max", "5",
+        "-thread_queue_size", "4096",
+        "-i", inputUrl,
+      );
+    } else {
+      args.push(
+        "-stream_loop", "-1",
+        "-thread_queue_size", "4096",
+        "-i", inputUrl,
+      );
     }
   } else if (sourceType === "youtube") {
     args.push(
@@ -502,7 +548,13 @@ function buildFFmpegArgs(
 async function resolveInputUrl(
   stream: StreamConfig,
   forceRefresh = false,
-): Promise<{ url: string; sourceType: "tiktok" | "youtube" | "camera" }> {
+): Promise<{ url: string; sourceType: "tiktok" | "youtube" | "camera" | "break" }> {
+  // Break video override takes highest priority — replaces live source entirely
+  const breakOverride = breakVideoOverrides.get(stream.id);
+  if (breakOverride) {
+    return { url: breakOverride, sourceType: "break" };
+  }
+
   const sourceType = stream.sourceType || "tiktok";
 
   if (sourceType === "camera") {
