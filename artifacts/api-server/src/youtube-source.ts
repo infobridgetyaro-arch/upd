@@ -2,6 +2,90 @@ import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 
+/** In-process cache: YouTube URL → downloaded temp file path */
+const ytDownloadCache = new Map<string, string>();
+
+/**
+ * Downloads a YouTube (or any yt-dlp-supported) video to a local temp mp4.
+ * Uses --merge-output-format mp4 so video+audio are always combined.
+ * Results are cached per URL (file is re-used on repeated calls).
+ * onProgress receives filtered yt-dlp progress lines (download %, merge).
+ */
+export async function downloadYouTubeVideoToTemp(
+  input: string,
+  onProgress?: (msg: string) => void,
+): Promise<string> {
+  const url = input.trim();
+
+  // Return cached file if it still exists on disk
+  const cached = ytDownloadCache.get(url);
+  if (cached && fs.existsSync(cached)) {
+    onProgress?.("Using cached download — starting playback immediately");
+    return cached;
+  }
+
+  const uploadsDir = path.join(process.cwd(), "uploads");
+  if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const destPath = path.join(uploadsDir, `break_yt_${Date.now()}.mp4`);
+  const playerClients = getCookiesConfigured() ? "ios,mweb,web" : "ios,mweb";
+
+  return new Promise((resolve, reject) => {
+    const proc = spawn("yt-dlp", [
+      "--no-playlist",
+      "-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+      "--merge-output-format", "mp4",
+      "--no-warnings",
+      "--no-check-certificate",
+      "--socket-timeout", "30",
+      "--extractor-args", `youtube:player_client=${playerClients}`,
+      ...getCookiesArgs(),
+      "-o", destPath,
+      url,
+    ]);
+
+    proc.stderr?.on("data", (d: Buffer) => {
+      const line = d.toString().trim();
+      if (onProgress && line && (
+        line.startsWith("[download]") ||
+        line.startsWith("[Merger]") ||
+        line.startsWith("[ffmpeg]")
+      )) {
+        onProgress(line.slice(0, 120));
+      }
+    });
+
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch {}
+      try { fs.unlinkSync(destPath); } catch {}
+      reject(new Error("Download timed out after 120 seconds. Try a shorter video or upload the file instead."));
+    }, 120000);
+
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && fs.existsSync(destPath)) {
+        ytDownloadCache.set(url, destPath);
+        resolve(destPath);
+      } else {
+        try { fs.unlinkSync(destPath); } catch {}
+        reject(new Error(
+          `yt-dlp could not download the video (exit ${code}). ` +
+          `Is the video public? Try uploading YouTube cookies for restricted videos.`
+        ));
+      }
+    });
+
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      if (err.code === "ENOENT") {
+        reject(new Error("yt-dlp is not installed. Install with: pip install yt-dlp"));
+      } else {
+        reject(err);
+      }
+    });
+  });
+}
+
 /**
  * Returns yt-dlp --cookies args if a cookies.txt file has been uploaded.
  * The cookies file lives at <cwd>/cookies.txt in Netscape format.

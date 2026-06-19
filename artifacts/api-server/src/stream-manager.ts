@@ -2,7 +2,7 @@ import { ChildProcess, spawn } from "child_process";
 import { storage } from "./storage";
 import { logger } from "./lib/logger";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
-import { getYouTubeStreamUrl } from "./youtube-source";
+import { getYouTubeStreamUrl, downloadYouTubeVideoToTemp } from "./youtube-source";
 import type { WebSocket } from "ws";
 import type { StreamConfig } from "./schema";
 import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overlay-renderer";
@@ -237,12 +237,26 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     };
 
     if (isHTTP && isYouTubeUrl(nowBreakVideoUrl)) {
-      logger.info({ url: nowBreakVideoUrl }, "Break video: resolving YouTube URL via yt-dlp");
-      streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL (may take a few seconds)...`));
-      getYouTubeStreamUrl(nowBreakVideoUrl)
-        .then(startDecoderOnAll)
+      const ytUrl = nowBreakVideoUrl;
+      logger.info({ url: ytUrl }, "Break video: downloading YouTube video via yt-dlp");
+      streamIds.forEach((id) => sendLog(id, `Break video: downloading YouTube video — may take 1–2 min on first load, cached after that…`));
+      downloadYouTubeVideoToTemp(ytUrl, (msg) => {
+        streamIds.forEach((id) => sendLog(id, `Break video: ${msg}`));
+      })
+        .then((localPath) => {
+          // Only start decoder if break is still active with the same URL
+          if (currentOverlayState.breakActive && currentOverlayState.breakVideoUrl === ytUrl) {
+            logger.info({ localPath }, "Break video: download complete, starting decoder");
+            streamIds.forEach((id) => sendLog(id, `Break video: download complete — starting playback`));
+            streamIds.forEach((id) => {
+              if (activeStreams.has(id)) startBreakDecoder(id, localPath, mode);
+            });
+          } else {
+            logger.info({ localPath }, "Break video: download complete but break no longer active — skipping");
+          }
+        })
         .catch((err) => {
-          logger.error({ err: err.message }, "Break video URL resolution failed");
+          logger.error({ err: err.message }, "Break video YouTube download failed");
           streamIds.forEach((id) => sendLog(id, `Break video error: ${err.message}`));
         });
     } else if (isHTTP) {
