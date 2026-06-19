@@ -486,7 +486,7 @@ function buildFFmpegArgs(
 
   // Mic noise reduction: highpass removes low-frequency rumble, noise gate suppresses
   // background noise between words. Applied before mixing so it doesn't affect source audio.
-  const micClean = `[5:a]highpass=f=80,agate=threshold=0.015:ratio=8:attack=0.001:release=0.15[_mic]`;
+  const micClean = `[5:a]highpass=f=80,agate=threshold=0.015:ratio=8:attack=0.01:release=0.15[_mic]`;
 
   let audioFilter: string;
   if (isLocalCamera) {
