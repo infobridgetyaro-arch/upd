@@ -630,6 +630,36 @@ export async function registerBintunetRoutes(
     res.sendFile(filePath);
   });
 
+  // ── YouTube Cookies management ─────────────────────────────────────────────
+  // Cookies are stored as cookies.txt (Netscape format) at <cwd>/cookies.txt.
+  // They allow yt-dlp to bypass bot detection and age restrictions on YouTube.
+  const cookiesUpload = multer({ dest: uploadDir });
+  const cookiesPath = path.join(process.cwd(), "cookies.txt");
+
+  app.get("/api/settings/cookies", requireAuth, (_req: Request, res: Response): void => {
+    res.json({ configured: fs.existsSync(cookiesPath) });
+  });
+
+  app.post(
+    "/api/settings/cookies",
+    requireAuth,
+    cookiesUpload.single("cookies"),
+    (req: Request, res: Response): void => {
+      if (!req.file) {
+        res.status(400).json({ message: "No cookies file provided" });
+        return;
+      }
+      // Move temp upload to the dedicated cookies.txt path
+      fs.renameSync(req.file.path, cookiesPath);
+      res.json({ ok: true, message: "Cookies saved — YouTube URLs will now use them" });
+    }
+  );
+
+  app.delete("/api/settings/cookies", requireAuth, (_req: Request, res: Response): void => {
+    if (fs.existsSync(cookiesPath)) fs.unlinkSync(cookiesPath);
+    res.json({ ok: true, message: "Cookies removed" });
+  });
+
   // Use noServer:true for all WebSocket servers and route upgrades manually.
   // If multiple WebSocketServer instances share the same httpServer via the
   // `server` option, the ws library calls abortHandshake() when a path

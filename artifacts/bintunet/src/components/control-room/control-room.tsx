@@ -400,6 +400,103 @@ function SectionDivider({ label }: { label: string }) {
   );
 }
 
+// ── YouTube Cookies Section ──────────────────────────────────────────────────
+// Allows uploading a Netscape-format cookies.txt so yt-dlp can bypass YouTube
+// bot detection when resolving break video or YouTube source URLs.
+
+function CookiesSection() {
+  const [configured, setConfigured] = React.useState<boolean | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const fileRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    fetch("/api/settings/cookies")
+      .then((r) => r.json())
+      .then((d) => setConfigured(d.configured))
+      .catch(() => setConfigured(false));
+  }, []);
+
+  const upload = async (file: File) => {
+    setLoading(true);
+    const fd = new FormData();
+    fd.append("cookies", file);
+    try {
+      const r = await fetch("/api/settings/cookies", { method: "POST", body: fd });
+      if (r.ok) setConfigured(true);
+    } finally {
+      setLoading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const remove = async () => {
+    setLoading(true);
+    try {
+      await fetch("/api/settings/cookies", { method: "DELETE" });
+      setConfigured(false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <SectionDivider label="YouTube Cookies" />
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+        Upload a <code style={{ color: "rgba(255,255,255,0.55)" }}>cookies.txt</code> (Netscape format) to let
+        yt-dlp bypass bot detection for YouTube break videos &amp; YouTube source streams.
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {/* Status badge */}
+        <div style={{
+          display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 6, fontSize: 11, fontWeight: 600,
+          background: configured ? "rgba(34,197,94,0.12)" : "rgba(255,255,255,0.06)",
+          border: `1px solid ${configured ? "rgba(34,197,94,0.35)" : "rgba(255,255,255,0.12)"}`,
+          color: configured ? "#4ade80" : "rgba(255,255,255,0.4)",
+        }}>
+          <span>{configured ? "✓" : "○"}</span>
+          <span>{configured === null ? "Checking..." : configured ? "Cookies configured" : "No cookies"}</span>
+        </div>
+
+        {/* Upload button */}
+        <button
+          disabled={loading}
+          onClick={() => fileRef.current?.click()}
+          style={{
+            padding: "4px 12px", borderRadius: 7, fontSize: 11, fontWeight: 600, cursor: "pointer",
+            background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.35)",
+            color: "#fcd34d", opacity: loading ? 0.5 : 1,
+          }}
+        >
+          {loading ? "Uploading…" : configured ? "Replace cookies.txt" : "Upload cookies.txt"}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".txt,text/plain"
+          style={{ display: "none" }}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); }}
+        />
+
+        {/* Remove button */}
+        {configured && (
+          <button
+            disabled={loading}
+            onClick={remove}
+            style={{
+              padding: "4px 10px", borderRadius: 7, fontSize: 11, fontWeight: 600, cursor: "pointer",
+              background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.25)",
+              color: "#f87171", opacity: loading ? 0.5 : 1,
+            }}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── Break Panel (inline component) ──────────────────────────────────────────
 
 function BreakPanel({
@@ -559,6 +656,10 @@ function BreakPanel({
       <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
         Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning. The live stream is never reconnected — video is composited on top.
       </div>
+
+      {/* YouTube Cookies */}
+      <CookiesSection />
+
       {/* Audio mute controls */}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button

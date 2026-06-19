@@ -210,11 +210,10 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const nowBreakActive = currentOverlayState.breakActive;
   const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
 
-  // ── Break video transitions — restart FFmpeg with break video as input ──────
-  // When break activates with a video URL, the stream restarts using that video
-  // as the actual FFmpeg source input. No secondary decoder needed — the break
-  // video is natively handled by FFmpeg, looped indefinitely.
-  // When break ends, clear the override and restart to restore the live source.
+  // ── Break video transitions — secondary FFmpeg decoder (NO stream reconnection) ──
+  // A secondary FFmpeg process decodes the break video to raw RGBA frames at 10fps
+  // and pipes them into the uiRenderer (pipe:4). The main FFmpeg/RTMP connection
+  // is NEVER restarted — viewers see seamless break video with zero drop.
   const breakVideoChanged =
     (nowBreakActive && nowBreakVideoUrl) &&
     (!prevBreakActive || nowBreakVideoUrl !== prevBreakVideoUrl);
@@ -222,51 +221,47 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
 
   if (breakVideoChanged) {
     const streamIds = [...activeStreams.keys()];
+    const mode = currentOverlayState.breakVideoMode ?? "live-bg";
     const isHTTP = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
 
-    const applyOverrideAndRestart = (resolvedUrl: string) => {
+    const startDecoderOnAll = (resolvedUrl: string) => {
       streamIds.forEach((id) => {
-        if (!activeStreams.has(id)) return;
-        breakVideoOverrides.set(id, resolvedUrl);
-        sendLog(id, `Break video: switching input to video file...`);
-        hardKillAndRestart(id, 200, false, true);
+        if (activeStreams.has(id)) startBreakDecoder(id, resolvedUrl, mode);
       });
     };
 
     if (isHTTP && isYouTubeUrl(nowBreakVideoUrl)) {
-      logger.info({ url: nowBreakVideoUrl }, "Break video is YouTube — resolving direct URL");
-      streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL...`));
+      logger.info({ url: nowBreakVideoUrl }, "Break video: resolving YouTube URL via yt-dlp");
+      streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL (may take a few seconds)...`));
       getYouTubeStreamUrl(nowBreakVideoUrl)
-        .then(applyOverrideAndRestart)
+        .then(startDecoderOnAll)
         .catch((err) => {
           logger.error({ err: err.message }, "Break video URL resolution failed");
           streamIds.forEach((id) => sendLog(id, `Break video error: ${err.message}`));
         });
     } else if (isHTTP) {
-      applyOverrideAndRestart(nowBreakVideoUrl);
+      logger.info({ url: nowBreakVideoUrl }, "Break video: starting decoder (HTTP source)");
+      startDecoderOnAll(nowBreakVideoUrl);
     } else {
-      // Local upload — resolve from uploads directory
+      // Local upload — resolve absolute path from uploads directory
       const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
       const filePath = path.join(process.cwd(), "uploads", filename);
       if (fs.existsSync(filePath)) {
-        applyOverrideAndRestart(filePath);
+        logger.info({ filePath }, "Break video: starting decoder (local file)");
+        startDecoderOnAll(filePath);
       } else {
         logger.warn({ filePath }, "Break video file not found on disk");
         streamIds.forEach((id) => sendLog(id, `Break video: file not found — ${filename}`));
       }
     }
   } else if (breakJustEnded) {
-    // Break ended — clear overrides and restart back to live source
+    // Break ended — stop secondary decoders. Main FFmpeg/RTMP stays alive.
     const streamIds = [...activeStreams.keys()];
-    const hadVideoOverride = streamIds.some((id) => breakVideoOverrides.has(id));
-    streamIds.forEach((id) => breakVideoOverrides.delete(id));
-    if (hadVideoOverride) {
-      logger.info("Break ended — restoring live source");
-      streamIds.forEach((id) => {
-        sendLog(id, `Break ended — restoring live source...`);
-        hardKillAndRestart(id, 200, true, true); // forceNewUrl=true re-resolves TikTok/YouTube
-      });
-    }
+    streamIds.forEach((id) => {
+      breakVideoOverrides.delete(id); // clean up any stale overrides
+      stopBreakDecoder(id);
+    });
+    logger.info("Break ended — secondary decoders stopped, UI renderer resumed");
   }
 
   // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter
@@ -634,9 +629,13 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
 //
 // The break video is letterboxed (scale=decrease + pad) with transparent bars so the
 // gradient background (pipe:3) shows through the empty areas around the video.
-function startBreakDecoder(streamId: string, videoPath: string) {
+function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg") {
   const proc = activeStreams.get(streamId);
-  if (!proc?.uiRenderer) return;
+  if (!proc?.uiRenderer) {
+    logger.warn({ streamId }, "startBreakDecoder: no active stream or uiRenderer found");
+    sendLog(streamId, "Break video: stream not active yet — start the stream first");
+    return;
+  }
 
   const stream = storage.getStream(streamId);
   const isVertical = stream?.ratio === "mobile";
@@ -650,13 +649,16 @@ function startBreakDecoder(streamId: string, videoPath: string) {
     proc.breakDecoder = undefined;
   }
 
+  // fullscreen mode: black opaque bars (break video fully covers what's behind)
+  // live-bg / gradient-bg: transparent bars so live video or gradient shows through
+  const barColor = mode === "fullscreen" ? "black" : "0x00000000";
+
   const decoder = spawn("ffmpeg", [
     "-stream_loop", "-1",
     "-re",
     "-i", videoPath,
-    // Letterbox with transparent bars — gradient background shows through the bars
     "-vf", `scale=${w}:${h}:force_original_aspect_ratio=decrease,` +
-           `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+           `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${barColor},format=rgba`,
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
     "-r", "10",
@@ -665,6 +667,7 @@ function startBreakDecoder(streamId: string, videoPath: string) {
   ], { stdio: ["ignore", "pipe", "pipe"] });
 
   let accumulated = Buffer.alloc(0);
+  let firstFrameSent = false;
 
   decoder.stdout?.on("data", (chunk: Buffer) => {
     accumulated = Buffer.concat([accumulated, chunk]);
@@ -673,19 +676,38 @@ function startBreakDecoder(streamId: string, videoPath: string) {
       const frame = Buffer.from(accumulated.subarray(0, frameBytes));
       accumulated = accumulated.subarray(frameBytes);
       proc.uiRenderer?.setExternalFrame(frame);
+      if (!firstFrameSent) {
+        firstFrameSent = true;
+        sendLog(streamId, `Break video: first frame decoded — now composited into stream`);
+      }
     }
   });
 
-  decoder.stderr?.on("data", () => {}); // suppress decoder stderr
+  // Surface real errors from FFmpeg decoder stderr to the stream log panel
+  let stderrBuf = "";
+  decoder.stderr?.on("data", (d: Buffer) => {
+    stderrBuf += d.toString();
+    const lines = stderrBuf.split("\n");
+    stderrBuf = lines.pop() ?? "";
+    for (const line of lines) {
+      const l = line.toLowerCase();
+      if (l.includes("error") || l.includes("no such file") || l.includes("invalid data") || l.includes("could not")) {
+        sendLog(streamId, `Break decoder: ${line.trim().slice(0, 180)}`);
+      }
+    }
+  });
 
   decoder.on("exit", (code, signal) => {
-    if (signal !== "SIGKILL" && code !== 0 && code !== null) {
-      logger.warn({ streamId, code }, "Break video decoder exited unexpectedly");
+    if (signal !== "SIGKILL") {
+      if (code !== 0 && code !== null) {
+        logger.warn({ streamId, code }, "Break video decoder exited unexpectedly");
+        sendLog(streamId, `Break decoder stopped unexpectedly (exit ${code}) — check file/URL is valid`);
+      }
     }
   });
 
   proc.breakDecoder = decoder;
-  sendLog(streamId, `Break video active — no stream reconnection`);
+  sendLog(streamId, `Break video: decoder started (mode: ${mode}) — no stream reconnection`);
 }
 
 function stopBreakDecoder(streamId: string) {

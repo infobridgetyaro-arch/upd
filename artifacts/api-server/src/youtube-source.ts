@@ -1,4 +1,19 @@
 import { spawn } from "child_process";
+import fs from "fs";
+import path from "path";
+
+/**
+ * Returns yt-dlp --cookies args if a cookies.txt file has been uploaded.
+ * The cookies file lives at <cwd>/cookies.txt in Netscape format.
+ */
+export function getCookiesArgs(): string[] {
+  const cookiesPath = path.join(process.cwd(), "cookies.txt");
+  return fs.existsSync(cookiesPath) ? ["--cookies", cookiesPath] : [];
+}
+
+export function getCookiesConfigured(): boolean {
+  return fs.existsSync(path.join(process.cwd(), "cookies.txt"));
+}
 
 export async function getYouTubeStreamUrl(input: string): Promise<string> {
   let url = input.trim();
@@ -12,6 +27,13 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
     }
   }
 
+  // Player client priority: ios is the most reliable without cookies.
+  // mweb is a good fallback. tv_embedded was deprecated in 2025.
+  // When cookies.txt is present, web client also works.
+  const playerClients = getCookiesConfigured()
+    ? "ios,mweb,web"
+    : "ios,mweb";
+
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
       "--no-playlist",
@@ -21,10 +43,9 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
       "--no-warnings",
       "--no-check-certificate",
       "--socket-timeout", "15",
-      "--extractor-args", "youtube:player_client=tv_embedded,ios",
+      "--extractor-args", `youtube:player_client=${playerClients}`,
       "--add-header", "Accept-Language:en-US,en;q=0.9",
-      "--add-header", "X-Youtube-Client-Name:85",
-      "--add-header", "X-Youtube-Client-Version:2.0",
+      ...getCookiesArgs(),
       url,
     ]);
 
@@ -36,7 +57,7 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
 
     const timer = setTimeout(() => {
       try { proc.kill("SIGKILL"); } catch {}
-      reject(new Error("Timeout fetching YouTube stream URL (30s). Is the channel live?"));
+      reject(new Error("Timeout fetching YouTube URL (30s). Is the channel live/accessible?"));
     }, 30000);
 
     proc.on("close", (code) => {
@@ -50,7 +71,7 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
         reject(new Error(
           errMsg
             ? `yt-dlp: ${errMsg}`
-            : "Could not get YouTube stream URL. Is the channel live? Make sure yt-dlp is installed."
+            : "Could not get YouTube URL. Is the video accessible? Try uploading YouTube cookies."
         ));
       }
     });
