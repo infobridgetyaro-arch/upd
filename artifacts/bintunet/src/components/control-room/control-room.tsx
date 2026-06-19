@@ -590,7 +590,7 @@ function CookiesSection() {
 // ── Break Panel (inline component) ──────────────────────────────────────────
 
 function BreakPanel({
-  bs, localUpdate, update, goLive, cancelGoLive, stopOverlay, countdowns,
+  bs, localUpdate, update, goLive, cancelGoLive, stopOverlay, countdowns, activeStreamCount,
 }: {
   bs: BroadcastState;
   localUpdate: (p: Partial<BroadcastState>) => void;
@@ -599,6 +599,7 @@ function BreakPanel({
   cancelGoLive: (key: string) => void;
   stopOverlay: (patch: Partial<BroadcastState>) => void;
   countdowns: Record<string, number>;
+  activeStreamCount: number;
 }) {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -741,6 +742,11 @@ function BreakPanel({
       {bs.breakStyle === "Video Play" && (
         <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.10)", border: "1px solid rgba(245,158,11,0.30)", fontSize: 11, color: "#fcd34d", lineHeight: 1.5 }}>
           <strong>Video Play</strong> — the break video fills the screen with no overlay text. Paste a URL or upload a video above before going live.
+        </div>
+      )}
+      {bs.breakStyle === "Video Play" && activeStreamCount === 0 && (
+        <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(239,68,68,0.10)", border: "1px solid rgba(239,68,68,0.30)", fontSize: 11, color: "#f87171", lineHeight: 1.5 }}>
+          ⚠ <strong>No stream is live.</strong> Start a stream first — the break video is composited server-side into the active FFmpeg pipeline and requires a running stream.
         </div>
       )}
       <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
@@ -1677,6 +1683,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               cancelGoLive={cancelGoLive}
               stopOverlay={stopOverlay}
               countdowns={countdowns}
+              activeStreamCount={activeStreamCount}
             />
           )}
 

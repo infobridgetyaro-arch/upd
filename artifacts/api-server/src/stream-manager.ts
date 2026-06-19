@@ -211,10 +211,14 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
 
   // ── Break video transitions — secondary FFmpeg decoder (NO stream reconnection) ──
-  // A secondary FFmpeg process decodes the break video to raw RGBA frames at 10fps
-  // and pipes them into the uiRenderer (pipe:4). The main FFmpeg/RTMP connection
-  // is NEVER restarted — viewers see seamless break video with zero drop.
+  // ONLY activates when breakStyle === "Video Play". Other styles (Countdown, Wave,
+  // Glass, etc.) render exclusively via the canvas — starting the decoder for them
+  // would override their canvas frames with the external frame buffer.
+  const nowBreakStyle = currentOverlayState.breakStyle;
+  const isVideoPlayStyle = nowBreakStyle === "Video Play";
+
   const breakVideoChanged =
+    isVideoPlayStyle &&
     (nowBreakActive && nowBreakVideoUrl) &&
     (!prevBreakActive || nowBreakVideoUrl !== prevBreakVideoUrl);
   const breakJustEnded = !nowBreakActive && prevBreakActive;
@@ -255,13 +259,23 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
       }
     }
   } else if (breakJustEnded) {
-    // Break ended — stop secondary decoders. Main FFmpeg/RTMP stays alive.
+    // Break ended — stop secondary decoders only if Video Play was active.
+    // For other styles the decoder was never started, so there's nothing to stop.
     const streamIds = [...activeStreams.keys()];
     streamIds.forEach((id) => {
-      breakVideoOverrides.delete(id); // clean up any stale overrides
-      stopBreakDecoder(id);
+      breakVideoOverrides.delete(id);
+      stopBreakDecoder(id); // no-op if decoder wasn't running
     });
     logger.info("Break ended — secondary decoders stopped, UI renderer resumed");
+  } else if (nowBreakActive && !isVideoPlayStyle) {
+    // Style changed away from Video Play while break is active — stop any running decoder
+    // so the canvas (Countdown/Wave/etc.) is no longer overridden by external frames.
+    const streamIds = [...activeStreams.keys()];
+    const anyRunning = streamIds.some((id) => !!activeStreams.get(id)?.breakDecoder);
+    if (anyRunning) {
+      streamIds.forEach((id) => stopBreakDecoder(id));
+      logger.info({ nowBreakStyle }, "Break style changed away from Video Play — decoder stopped");
+    }
   }
 
   // When liveAudioMuted changes, fast-restart all active streams to apply new audio filter
@@ -653,9 +667,20 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   // live-bg / gradient-bg: transparent bars so live video or gradient shows through
   const barColor = mode === "fullscreen" ? "black" : "0x00000000";
 
+  // Pre-fill with a black/transparent frame immediately so the UI overlay
+  // shows something right away before the first decoded frame arrives.
+  // barColor=="black" (fullscreen mode) → opaque black; transparent otherwise.
+  const placeholderPixel = mode === "fullscreen"
+    ? Buffer.from([0, 0, 0, 255])
+    : Buffer.from([0, 0, 0, 0]);
+  const placeholder = Buffer.alloc(frameBytes);
+  for (let i = 0; i < frameBytes; i += 4) placeholderPixel.copy(placeholder, i);
+  proc.uiRenderer.setExternalFrame(placeholder);
+
+  // No -re flag: frames are produced at video speed (throttled by pipe backpressure).
+  // This ensures the first real frame arrives immediately without a ~1s wait.
   const decoder = spawn("ffmpeg", [
     "-stream_loop", "-1",
-    "-re",
     "-i", videoPath,
     "-vf", `scale=${w}:${h}:force_original_aspect_ratio=decrease,` +
            `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${barColor},format=rgba`,
@@ -675,6 +700,10 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
       // Make a copy so the slice is not tied to a large accumulated buffer
       const frame = Buffer.from(accumulated.subarray(0, frameBytes));
       accumulated = accumulated.subarray(frameBytes);
+      // Cap the buffer: if we're more than 5 frames ahead, drop oldest
+      if (accumulated.length > frameBytes * 5) {
+        accumulated = accumulated.subarray(accumulated.length % frameBytes);
+      }
       proc.uiRenderer?.setExternalFrame(frame);
       if (!firstFrameSent) {
         firstFrameSent = true;
