@@ -469,16 +469,18 @@ function buildFFmpegArgs(
     "-preset", "ultrafast",
     "-tune", "zerolatency",
     "-b:v", bitrate,
+    "-minrate", bitrate,
     "-maxrate", maxrate,
     "-bufsize", bufsize,
-    "-profile:v", "baseline",
-    "-level", "3.0",
+    "-profile:v", "main",
+    "-level", "4.1",
     "-pix_fmt", "yuv420p",
-    "-g", String(fps),
+    "-g", String(fps * 2),
     "-keyint_min", String(fps),
     "-sc_threshold", "0",
     "-r", String(fps),
     "-flags", "+global_header",
+    "-x264opts", "nal-hrd=cbr:force-cfr=1",
   );
 
   args.push(

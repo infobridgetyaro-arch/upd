@@ -19,6 +19,12 @@ interface BroadcastState {
   breakStyle: string;
   breakVideoUrl: string;
   breakVideoMuted: boolean;
+  breakVideoMode: string;
+  liveAudioMuted: boolean;
+  bgGradient1: string;
+  bgGradient2: string;
+  bgGradientActive: boolean;
+  bgGradientOpacity: number;
   chatStyle: string;
   chatBurnActive: boolean;
   chatBurnPosition: OverlayPosition;
@@ -722,7 +728,7 @@ function StripAd({ text, isMobile }: { text: string; isMobile?: boolean }) {
 
 /* ─── Break overlays ─── */
 
-function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean }) {
+function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, bgGradient1, bgGradient2 }: { text: string; style: string; videoUrl?: string; videoMuted?: boolean; videoMode?: string; bgGradient1?: string; bgGradient2?: string }) {
   const [secs, setSecs] = useState(300);
   useEffect(() => {
     const t = setInterval(() => setSecs((v) => (v > 0 ? v - 1 : 0)), 1000);
@@ -732,10 +738,18 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted }: { text: s
   const s = secs % 60;
 
   if (bStyle === "Video" || bStyle === "Video Play") {
+    const mode = videoMode ?? "fullscreen";
+    const g1 = bgGradient1 ?? "#667eea";
+    const g2 = bgGradient2 ?? "#764ba2";
+    const containerBg =
+      mode === "live-bg" ? "transparent" :
+      mode === "gradient-bg" ? `linear-gradient(135deg, ${g1}, ${g2})` :
+      "#000";
+
     if (!videoUrl) {
       return (
         <div style={{
-          position: "fixed", inset: 0, zIndex: 50, background: "#000",
+          position: "fixed", inset: 0, zIndex: 50, background: containerBg,
           display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
           animation: "fade-in 0.5s ease",
         }}>
@@ -746,7 +760,7 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted }: { text: s
       );
     }
     return (
-      <div style={{ position: "fixed", inset: 0, zIndex: 50, background: "#000", animation: "fade-in 0.5s ease" }}>
+      <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, animation: "fade-in 0.5s ease" }}>
         <video
           key={videoUrl}
           src={videoUrl}
@@ -754,7 +768,7 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted }: { text: s
           loop
           muted={!!videoMuted}
           playsInline
-          style={{ width: "100%", height: "100%", objectFit: "contain" }}
+          style={{ width: "100%", height: "100%", objectFit: "contain", background: "transparent", display: "block" }}
         />
         <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
       </div>
@@ -1148,7 +1162,7 @@ export default function BroadcastPage() {
 
       {/* Break overlay — highest priority */}
       {state?.breakActive && (
-        <CountdownBreak text={state.breakText} style={state.breakStyle} videoUrl={state.breakVideoUrl} videoMuted={state.breakVideoMuted} />
+        <CountdownBreak text={state.breakText} style={state.breakStyle} videoUrl={state.breakVideoUrl} videoMuted={state.breakVideoMuted} videoMode={state.breakVideoMode} bgGradient1={state.bgGradient1} bgGradient2={state.bgGradient2} />
       )}
 
       {/* Watermark */}

@@ -867,6 +867,7 @@ export async function registerBintunetRoutes(
                 if (scheduled.action === "broadcast" && scheduled.patch) {
                   broadcastState = { ...broadcastState, ...scheduled.patch };
                   broadcastGlobal("broadcast", broadcastState);
+                  updateStreamOverlays(scheduled.patch);
                 }
               }, delay);
               executedActions.push(`schedule:${delay}ms`);
