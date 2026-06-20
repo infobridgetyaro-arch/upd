@@ -489,10 +489,13 @@ function buildFFmpegArgs(
       "-reconnect", "1",
       "-reconnect_streamed", "1",
       "-reconnect_on_network_error", "1",
+      "-reconnect_at_eof", "1",
       "-reconnect_delay_max", "5",
       "-rw_timeout", "10000000",
       "-thread_queue_size", "4096",
-      "-fflags", "+discardcorrupt",
+      // genpts: regenerate timestamps on reconnect so PTS discontinuities
+      // don't stall the filter graph and cause a visible cut.
+      "-fflags", "+genpts+discardcorrupt",
       "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "-i", inputUrl,
     );
@@ -502,12 +505,15 @@ function buildFFmpegArgs(
       "-reconnect", "1",
       "-reconnect_streamed", "1",
       "-reconnect_on_network_error", "1",
+      "-reconnect_at_eof", "1",
       "-reconnect_delay_max", "5",
       "-rw_timeout", "10000000",
       "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "-referer", "https://www.tiktok.com/",
       "-thread_queue_size", "4096",
-      "-fflags", "+discardcorrupt",
+      // genpts: regenerate timestamps on reconnect so PTS discontinuities
+      // don't stall the filter graph and cause a visible cut.
+      "-fflags", "+genpts+discardcorrupt",
       "-i", inputUrl,
     );
   }
@@ -609,11 +615,13 @@ function buildFFmpegArgs(
     // Live source (TikTok / YouTube / RTSP / browser camera / break video) has audio.
     // Blend source + silence fallback, multiply by volume pipe, then mix in cleaned mic.
     audioFilter = [
-      `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[_srcRaw]`,
+      // dropout_transition=10: bridge up to 10s of source audio dropout with silence
+      // so a brief network hiccup never causes an audible gap in the RTMP output.
+      `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=10:normalize=0[_srcRaw]`,
       `[6:a]aformat=sample_fmts=fltp:channel_layouts=stereo[_vol]`,
       `[_srcRaw][_vol]amultiply[_srcFin]`,
       micClean,
-      `[_srcFin][_mic]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
+      `[_srcFin][_mic]amix=inputs=2:dropout_transition=10:normalize=0[_rawA]`,
       `[_rawA]aresample=async=1000[_audio]`,
     ].join(";");
   }
@@ -1108,15 +1116,25 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
           trimmed.includes("Ignoring failure for output") ||
           trimmed.includes("Too many failure for output") ||
           trimmed.includes("RTMP_SendPacket") ||
-          trimmed.includes("Connection timed out") ||
-          trimmed.includes("Operation timed out") ||
           trimmed.includes("Error writing trailer") ||
           trimmed.includes("Broken pipe")
         ) {
-          sendLog(streamId, `[ffmpeg] RTMP output failed — reconnecting in 1 s (Control Room change?)`);
+          // onfail=ignore in the tee muxer handles transient RTMP errors.
+          // Logging only — do NOT restart: a restart causes a real RTMP cut,
+          // whereas onfail=ignore auto-recovers without breaking the stream.
+          sendLog(streamId, `[ffmpeg] RTMP hiccup (auto-recovering via onfail=ignore)...`);
+          return;
+        }
+
+        if (
+          trimmed.includes("Connection timed out") ||
+          trimmed.includes("Operation timed out")
+        ) {
+          // Persistent timeout — RTMP server is unreachable. Restart to reconnect.
+          sendLog(streamId, `[ffmpeg] RTMP connection timed out — reconnecting...`);
           const proc = activeStreams.get(streamId);
           if (proc?.ffmpegProcess === ffmpegProc) {
-            hardKillAndRestart(streamId, 1000);
+            hardKillAndRestart(streamId, 3000);
           }
           return;
         }
