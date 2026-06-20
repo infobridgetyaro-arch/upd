@@ -445,36 +445,63 @@ function BreakPanel({
         <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => localUpdate({ breakStyle: s })} />
       </div>
 
-      {bs.breakStyle === "Video Play" && (
+      <div>
+        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Video Background Mode</div>
+        <div style={{ display: "flex", gap: 6 }}>
+          {([
+            { mode: "fullscreen" as const, icon: "⬛", label: "Full Screen" },
+            { mode: "live-bg" as const, icon: "📹", label: "Live BG" },
+            { mode: "gradient-bg" as const, icon: "🎨", label: "Gradient BG" },
+          ] as const).map(({ mode, icon, label }) => (
+            <button
+              key={mode}
+              onClick={() => update({ breakVideoMode: mode })}
+              style={{
+                flex: 1, padding: "9px 6px", borderRadius: 10, fontSize: 10, fontWeight: 700,
+                border: `1px solid ${bs.breakVideoMode === mode ? "#f59e0b" : "rgba(255,255,255,0.1)"}`,
+                background: bs.breakVideoMode === mode ? "rgba(245,158,11,0.14)" : "rgba(255,255,255,0.04)",
+                color: bs.breakVideoMode === mode ? "#fcd34d" : "rgba(255,255,255,0.5)",
+                cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 5,
+                transition: "all 0.18s ease",
+              }}
+            >
+              <span style={{ fontSize: 16 }}>{icon}</span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <div style={{ marginTop: 6, fontSize: 10, color: "rgba(255,255,255,0.3)", lineHeight: 1.5 }}>
+          {bs.breakVideoMode === "fullscreen" && "Break video fills the full screen — live feed not visible."}
+          {bs.breakVideoMode === "live-bg" && "Live stream shows through the letterbox bars around the video."}
+          {bs.breakVideoMode === "gradient-bg" && "Animated gradient fills the letterbox bars behind the video."}
+        </div>
+      </div>
+
+      {/* XY pan — only relevant in fullscreen mode where the video is cropped */}
+      {bs.breakVideoMode === "fullscreen" && bs.breakVideoUrl && (
         <div>
-          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Video Background Mode</div>
-          <div style={{ display: "flex", gap: 6 }}>
-            {([
-              { mode: "fullscreen" as const, icon: "⬛", label: "Full Screen" },
-              { mode: "live-bg" as const, icon: "📹", label: "Live BG" },
-              { mode: "gradient-bg" as const, icon: "🎨", label: "Gradient BG" },
-            ] as const).map(({ mode, icon, label }) => (
-              <button
-                key={mode}
-                onClick={() => localUpdate({ breakVideoMode: mode })}
-                style={{
-                  flex: 1, padding: "9px 6px", borderRadius: 10, fontSize: 10, fontWeight: 700,
-                  border: `1px solid ${bs.breakVideoMode === mode ? "#f59e0b" : "rgba(255,255,255,0.1)"}`,
-                  background: bs.breakVideoMode === mode ? "rgba(245,158,11,0.14)" : "rgba(255,255,255,0.04)",
-                  color: bs.breakVideoMode === mode ? "#fcd34d" : "rgba(255,255,255,0.5)",
-                  cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 5,
-                  transition: "all 0.18s ease",
-                }}
-              >
-                <span style={{ fontSize: 16 }}>{icon}</span>
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-          <div style={{ marginTop: 6, fontSize: 10, color: "rgba(255,255,255,0.3)", lineHeight: 1.5 }}>
-            {bs.breakVideoMode === "fullscreen" && "Black bars surround video — no live stream visible."}
-            {bs.breakVideoMode === "live-bg" && "Live stream shows through transparent letterbox bars."}
-            {bs.breakVideoMode === "gradient-bg" && "Animated gradient fills the letterbox bars behind video."}
+          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Video Position (Pan)</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>Horizontal (X)</span>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", fontFamily: "monospace" }}>{bs.breakVideoPanX ?? 50}%</span>
+              </div>
+              <input type="range" min="0" max="100" value={bs.breakVideoPanX ?? 50}
+                onChange={(e) => update({ breakVideoPanX: Number(e.target.value) })}
+                style={{ width: "100%", accentColor: "#f59e0b" }}
+              />
+            </div>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>Vertical (Y)</span>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", fontFamily: "monospace" }}>{bs.breakVideoPanY ?? 50}%</span>
+              </div>
+              <input type="range" min="0" max="100" value={bs.breakVideoPanY ?? 50}
+                onChange={(e) => update({ breakVideoPanY: Number(e.target.value) })}
+                style={{ width: "100%", accentColor: "#f59e0b" }}
+              />
+            </div>
           </div>
         </div>
       )}

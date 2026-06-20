@@ -258,12 +258,18 @@ function isYouTubeUrl(url: string): boolean {
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const prevBreakActive = currentOverlayState.breakActive;
   const prevBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
+  const prevBreakVideoMode = currentOverlayState.breakVideoMode ?? "live-bg";
+  const prevBreakVideoPanX = currentOverlayState.breakVideoPanX ?? 50;
+  const prevBreakVideoPanY = currentOverlayState.breakVideoPanY ?? 50;
   const prevLiveAudioMuted = currentOverlayState.liveAudioMuted;
 
   currentOverlayState = { ...currentOverlayState, ...patch };
 
   const nowBreakActive = currentOverlayState.breakActive;
   const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
+  const nowBreakVideoMode = currentOverlayState.breakVideoMode ?? "live-bg";
+  const nowBreakVideoPanX = currentOverlayState.breakVideoPanX ?? 50;
+  const nowBreakVideoPanY = currentOverlayState.breakVideoPanY ?? 50;
 
   // ── Break video transitions — secondary FFmpeg decoder (NO stream reconnection) ──
   // ONLY activates when breakStyle === "Video Play". Other styles (Countdown, Wave,
@@ -272,10 +278,15 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const nowBreakStyle = currentOverlayState.breakStyle;
   const isVideoPlayStyle = nowBreakStyle === "Video Play" || nowBreakStyle === "Video";
 
+  // Restart decoder when URL, mode, or pan values change (mode/pan are baked into the FFmpeg filter)
   const breakVideoChanged =
     isVideoPlayStyle &&
     (nowBreakActive && nowBreakVideoUrl) &&
-    (!prevBreakActive || nowBreakVideoUrl !== prevBreakVideoUrl);
+    (!prevBreakActive ||
+      nowBreakVideoUrl !== prevBreakVideoUrl ||
+      nowBreakVideoMode !== prevBreakVideoMode ||
+      nowBreakVideoPanX !== prevBreakVideoPanX ||
+      nowBreakVideoPanY !== prevBreakVideoPanY);
   const breakJustEnded = !nowBreakActive && prevBreakActive;
 
   if (breakVideoChanged) {
@@ -834,19 +845,26 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
     decoderArgs.push("-stream_loop", "-1");
   }
 
-  // Scale to cover the target canvas then centre-crop to exact pixel dimensions.
-  // Steps:
-  //   1. scale with force_original_aspect_ratio=increase → always >= w×h, even dims
-  //   2. crop to exact w×h, centred using panX/panY (0–100)
-  //   3. format=rgba for the overlay pipe
-  // Using trunc(x/2)*2 expressions ensures FFmpeg never produces odd dimensions
-  // (which rawvideo output rejects with EINVAL on some builds).
-  const scaleExpr =
-    `scale=w=${w}:h=${h}:force_original_aspect_ratio=increase:flags=lanczos,` +
-    `crop=${w}:${h}:` +
-      `trunc((iw-${w})*${panX}/100/2)*2:` +
-      `trunc((ih-${h})*${panY}/100/2)*2,` +
-    `setsar=1,format=rgba`;
+  // Choose scale strategy based on mode:
+  //
+  //   fullscreen  — scale to COVER (force_original_aspect_ratio=increase) then
+  //                 centre-crop with panX/panY.  The opaque black bg pipe hides
+  //                 the live feed completely.
+  //
+  //   live-bg /   — scale to FIT (force_original_aspect_ratio=decrease) then
+  //   gradient-bg   pad the remaining space with transparent pixels.  The bg
+  //                 pipe (transparent or gradient) shows through the bars.
+  //
+  // trunc(x/2)*2 ensures even pixel dimensions — rawvideo rejects odd sizes.
+  const scaleExpr = mode === "fullscreen"
+    ? `scale=w=${w}:h=${h}:force_original_aspect_ratio=increase:flags=lanczos,` +
+      `crop=${w}:${h}:` +
+        `trunc((iw-${w})*${panX}/100/2)*2:` +
+        `trunc((ih-${h})*${panY}/100/2)*2,` +
+      `setsar=1,format=rgba`
+    : `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,` +
+      `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,` +
+      `setsar=1,format=rgba`;
 
   decoderArgs.push(
     "-re",
