@@ -634,7 +634,7 @@ function buildFFmpegArgs(
     `[1:v][_bg]overlay=0:0:format=auto[_base]`,
     `[_base][_src]overlay=0:0:eof_action=pass[_composed]`,
     `[4:v]scale=${scaleW}:${scaleH}[_ui]`,
-    `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
+    `[_composed][_ui]overlay=0:0:format=auto:eof_action=repeat,format=yuv420p[_final]`,
     audioFilter,
   ].join(";");
 
@@ -803,6 +803,8 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   proc.uiRenderer.setExternalFrame(placeholder);
 
   const isHttpSrc = videoPath.startsWith("http://") || videoPath.startsWith("https://");
+  // HLS/DASH streams are non-seekable; regular HTTP video files (mp4, webm, etc.) are seekable.
+  const isHlsSrc = isHttpSrc && /\.m3u8|\.mpd/i.test(videoPath);
 
   // Build decoder args. Use -re to rate-limit to real-time — this prevents the frame
   // buffer from filling faster than the 10fps renderer can consume, which caused stutters.
@@ -810,31 +812,51 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   // because -stream_loop doesn't work reliably on non-seekable HTTP streams.
   const decoderArgs: string[] = [];
 
+  // Give FFmpeg a generous probe budget so it can identify formats that have a slow
+  // initial header (e.g. large MP4 moov atoms, DASH manifests).
+  decoderArgs.push("-probesize", "20M", "-analyzeduration", "10M");
+
   if (isHttpSrc) {
-    // HTTP sources (HLS, DASH, CDN video URLs) cannot use -stream_loop because
-    // FFmpeg's HTTP demuxer does not support seeking to byte 0. Instead we use
-    // -reconnect flags and restart the decoder on natural end (see exit handler).
+    // Always reconnect on network errors.
     decoderArgs.push(
       "-reconnect", "1",
-      "-reconnect_streamed", "1",
       "-reconnect_on_network_error", "1",
       "-reconnect_delay_max", "5",
     );
+    if (isHlsSrc) {
+      // HLS/DASH: non-seekable — use reconnect_streamed (safe for live manifests).
+      decoderArgs.push("-reconnect_streamed", "1");
+    }
+    // For regular HTTP video files (MP4, WebM, etc.) do NOT use -reconnect_streamed —
+    // it prevents FFmpeg from seeking, which breaks moov-atom parsing and looping.
   } else {
     // Local files support seeking — loop natively at the demuxer level.
     decoderArgs.push("-stream_loop", "-1");
   }
 
+  // Scale to cover the target canvas then centre-crop to exact pixel dimensions.
+  // Steps:
+  //   1. scale with force_original_aspect_ratio=increase → always >= w×h, even dims
+  //   2. crop to exact w×h, centred using panX/panY (0–100)
+  //   3. format=rgba for the overlay pipe
+  // Using trunc(x/2)*2 expressions ensures FFmpeg never produces odd dimensions
+  // (which rawvideo output rejects with EINVAL on some builds).
+  const scaleExpr =
+    `scale=w=${w}:h=${h}:force_original_aspect_ratio=increase:flags=lanczos,` +
+    `crop=${w}:${h}:` +
+      `trunc((iw-${w})*${panX}/100/2)*2:` +
+      `trunc((ih-${h})*${panY}/100/2)*2,` +
+    `setsar=1,format=rgba`;
+
   decoderArgs.push(
     "-re",
     "-i", videoPath,
-    "-vf", `scale=${w}:${h}:force_original_aspect_ratio=increase,` +
-           `crop=${w}:${h}:(iw-${w})*${panX}/100*(iw>${w}):(ih-${h})*${panY}/100*(ih>${h}),` +
-           `format=rgba`,
+    "-vf", scaleExpr,
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
     "-r", "10",
     "-an",
+    "-max_muxing_queue_size", "512",
     "pipe:1",
   );
 
