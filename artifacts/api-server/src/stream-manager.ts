@@ -763,7 +763,7 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
 //
 // The break video is letterboxed (scale=decrease + pad) with transparent bars so the
 // gradient background (pipe:3) shows through the empty areas around the video.
-function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg", panX = 50, panY = 50, forceLoop = false) {
+function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg", panX = 50, panY = 50, forceLoop = false, restartCount = 0) {
   const proc = activeStreams.get(streamId);
   if (!proc?.uiRenderer) {
     logger.warn({ streamId }, "startBreakDecoder: no active stream or uiRenderer found");
@@ -806,10 +806,10 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   // because -stream_loop doesn't work reliably on non-seekable HTTP streams.
   const decoderArgs: string[] = [];
 
-  if (forceLoop) {
-    // CDN video URLs (googlevideo.com) support HTTP range-requests so seek/loop works.
-    decoderArgs.push("-stream_loop", "-1");
-  } else if (isHttpSrc) {
+  if (isHttpSrc) {
+    // HTTP sources (HLS, DASH, CDN video URLs) cannot use -stream_loop because
+    // FFmpeg's HTTP demuxer does not support seeking to byte 0. Instead we use
+    // -reconnect flags and restart the decoder on natural end (see exit handler).
     decoderArgs.push(
       "-reconnect", "1",
       "-reconnect_streamed", "1",
@@ -817,6 +817,7 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
       "-reconnect_delay_max", "5",
     );
   } else {
+    // Local files support seeking — loop natively at the demuxer level.
     decoderArgs.push("-stream_loop", "-1");
   }
 
@@ -873,18 +874,30 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   decoder.on("exit", (code, signal) => {
     if (signal === "SIGKILL") return; // Intentional kill — no action needed
 
-    // HTTP sources don't support -stream_loop; restart on natural end to simulate looping.
+    const currentProc = activeStreams.get(streamId);
+    if (currentProc?.breakDecoder !== decoder) return; // A newer decoder replaced this one
+
     if (isHttpSrc) {
-      const currentProc = activeStreams.get(streamId);
-      if (currentProc?.breakDecoder === decoder) {
-        logger.info({ streamId }, "Break video HTTP source ended — restarting decoder to loop");
-        setTimeout(() => {
-          const p = activeStreams.get(streamId);
-          if (p?.breakDecoder === decoder) {
-            startBreakDecoder(streamId, videoPath, mode);
-          }
-        }, 200);
+      // HTTP sources can't use -stream_loop; restart on natural end to simulate looping.
+      // Limit retries: if it fails quickly many times in a row, the URL is broken.
+      const MAX_RESTARTS = 5;
+      if (restartCount >= MAX_RESTARTS) {
+        logger.error({ streamId, restartCount }, "Break video: too many rapid restarts — URL may be broken or expired");
+        sendLog(streamId, `Break video stopped: the URL failed after ${MAX_RESTARTS} attempts. Try again or use a different video.`);
+        currentProc.breakDecoder = undefined;
+        currentProc.uiRenderer?.setExternalFrame(null);
+        return;
       }
+
+      // Back off longer after rapid failures (code !== 0 means error, not natural end)
+      const delay = code !== 0 ? Math.min(200 * Math.pow(2, restartCount), 4000) : 200;
+      logger.info({ streamId, code, restartCount, delay }, "Break video HTTP source ended — restarting decoder to loop");
+      setTimeout(() => {
+        const p = activeStreams.get(streamId);
+        if (p?.breakDecoder === decoder) {
+          startBreakDecoder(streamId, videoPath, mode, panX, panY, forceLoop, code !== 0 ? restartCount + 1 : 0);
+        }
+      }, delay);
       return;
     }
 

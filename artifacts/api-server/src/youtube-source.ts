@@ -133,11 +133,15 @@ export function humaniseYtdlpError(stderr: string, fallback: string): string {
  * Gets the direct CDN video URL for a YouTube VOD (not a live stream).
  * Uses --get-url so there is NO download — the URL is passed straight to FFmpeg.
  * Much faster than downloadYouTubeVideoToTemp (instant vs 1–2 min).
- * CDN URLs are valid for several hours, long enough for any break session.
+ *
+ * IMPORTANT: YouTube's "best" (720p/1080p) formats are DASH streams — they come
+ * as two separate URLs (video-only + audio-only). FFmpeg cannot loop a DASH segment.
+ * We therefore request format "18" first, which is YouTube's 360p muxed H.264+AAC
+ * mp4 — always a single combined stream URL that FFmpeg can play and restart to loop.
+ * For the break video overlay (composited as background) 360p is more than sufficient.
  */
 export async function getYouTubeVideoDirectUrl(input: string): Promise<string> {
   const url = input.trim();
-  // ios + mweb bypass bot detection most reliably in 2025 without cookies.
   const playerClients = getCookiesConfigured()
     ? "ios,mweb,web_creator,android,web"
     : "ios,mweb,android";
@@ -145,7 +149,10 @@ export async function getYouTubeVideoDirectUrl(input: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
       "--no-playlist",
-      "-f", "b[height<=720][ext=mp4]/b[height<=480][ext=mp4]/b[height<=720]/b[height<=480]/b",
+      // Format 18 = YouTube's 360p muxed mp4 (H.264+AAC, single combined stream).
+      // Fallback chain: 360p muxed → any muxed mp4 → worst muxed → any.
+      // These all return ONE url from --get-url, not two separate DASH urls.
+      "-f", "18/b[height<=480][ext=mp4]/worst[ext=mp4]/worst",
       "--get-url",
       "--no-check-certificate",
       "--socket-timeout", "20",
@@ -168,9 +175,12 @@ export async function getYouTubeVideoDirectUrl(input: string): Promise<string> {
     proc.on("close", (code) => {
       clearTimeout(timer);
       const lines = stdout.trim().split("\n").filter((l) => l.startsWith("http"));
-      const videoUrl = lines[0];
-      if (code === 0 && videoUrl) {
-        resolve(videoUrl);
+      // Expect exactly ONE url for a muxed format. If we still get two (DASH fallback),
+      // reject so the caller can fall through to the full download instead.
+      if (code === 0 && lines.length === 1) {
+        resolve(lines[0]);
+      } else if (code === 0 && lines.length > 1) {
+        reject(new Error("YouTube returned separate DASH streams — falling back to download."));
       } else {
         reject(new Error(humaniseYtdlpError(stderr.trim(), "Could not get direct URL from YouTube.")));
       }
