@@ -785,6 +785,15 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, 
       const embedSrc = `${youtubeEmbedUrl}?autoplay=1&loop=1&playlist=${getYouTubeVideoId(videoUrl)}&mute=${videoMuted ? 1 : 0}&controls=0&modestbranding=1&rel=0`;
       return (
         <div style={{ position: "fixed", inset: 0, zIndex: 50, background: containerBg, overflow: "hidden", animation: "fade-in 0.5s ease" }}>
+          {/*
+            Cover-fill trick: the YouTube player maintains 16:9 inside the iframe.
+            To make it reach all four edges on any screen shape we size the iframe
+            so its 16:9 content is always >= 100vw AND >= 100vh simultaneously:
+              width  = max(100vw, 100vh * 16/9)
+              height = max(100vh, 100vw *  9/16)
+            then centre it and shift by panX/Y so the user can choose which part
+            of the video is visible (only meaningful when one axis overflows).
+          */}
           <iframe
             key={videoUrl}
             src={embedSrc}
@@ -792,10 +801,11 @@ function CountdownBreak({ text, style: bStyle, videoUrl, videoMuted, videoMode, 
             allowFullScreen
             style={{
               position: "absolute",
-              width: "120%",
-              height: "120%",
-              left: `${-panX * 0.2}%`,
-              top: `${-panY * 0.2}%`,
+              width: "max(100vw, calc(100vh * 16 / 9))",
+              height: "max(100vh, calc(100vw * 9 / 16))",
+              left: "50%",
+              top: "50%",
+              transform: `translate(calc(-50% + ${(panX - 50) * -0.3}%), calc(-50% + ${(panY - 50) * -0.3}%))`,
               border: "none",
               display: "block",
             }}
