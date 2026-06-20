@@ -401,18 +401,16 @@ function buildFFmpegArgs(
   const scaleH = isVertical ? (isHDQuality ? 1280 : 854) : (isHDQuality ? 720 : 480);
 
   // ── Bitrate ladder ────────────────────────────────────────────────────────
-  // bufsize must be 2× maxrate for stable CBR — too small causes YouTube
-  // to flag bitrate spikes as "not receiving enough video".
   let bitrate = "1200k";
-  let maxrate = "1200k";
-  let bufsize = "2400k";
+  let maxrate = "1500k";
+  let bufsize = "1200k";
 
   if (stream.quality === "best") {
-    bitrate = "4500k"; maxrate = "4500k"; bufsize = "9000k";
+    bitrate = "1500k"; maxrate = "1800k"; bufsize = "1500k";
   } else if (stream.quality === "720p") {
-    bitrate = "2500k"; maxrate = "2500k"; bufsize = "5000k";
+    bitrate = "1200k"; maxrate = "1500k"; bufsize = "1200k";
   } else {
-    bitrate = "1200k"; maxrate = "1200k"; bufsize = "2400k";
+    bitrate = "800k"; maxrate = "1000k"; bufsize = "800k";
   }
 
   // Browser camera (__browser__) reads from stdin (pipe:0).
@@ -646,26 +644,24 @@ function buildFFmpegArgs(
 
   args.push(
     "-c:v", "libx264",
-    "-preset", stream.quality === "best" ? "fast" : "veryfast",
+    "-preset", "ultrafast",
     "-tune", "zerolatency",
     "-b:v", bitrate,
-    "-minrate", bitrate,
     "-maxrate", maxrate,
     "-bufsize", bufsize,
-    "-profile:v", "main",
-    "-level", "4.1",
+    "-profile:v", "baseline",
+    "-level", "3.0",
     "-pix_fmt", "yuv420p",
-    "-g", String(fps * 2),
+    "-g", String(fps),
     "-keyint_min", String(fps),
     "-sc_threshold", "0",
     "-r", String(fps),
     "-flags", "+global_header",
-    "-x264opts", "nal-hrd=cbr:force-cfr=1",
   );
 
   args.push(
     "-c:a", "aac",
-    "-b:a", "128k",
+    "-b:a", "96k",
     "-ar", "44100",
     "-ac", "2",
   );
