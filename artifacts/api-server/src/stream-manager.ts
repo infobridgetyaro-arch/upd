@@ -2,7 +2,7 @@ import { ChildProcess, spawn } from "child_process";
 import { storage } from "./storage";
 import { logger } from "./lib/logger";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
-import { getYouTubeStreamUrl, downloadYouTubeVideoToTemp } from "./youtube-source";
+import { getYouTubeStreamUrl, getYouTubeVideoDirectUrl, downloadYouTubeVideoToTemp } from "./youtube-source";
 import type { WebSocket } from "ws";
 import type { StreamConfig } from "./schema";
 import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overlay-renderer";
@@ -294,40 +294,51 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     if (isHTTP && isYouTubeUrl(nowBreakVideoUrl)) {
       const ytUrl = nowBreakVideoUrl;
 
-      const applyVideo = (pathOrUrl: string) => {
+      const applyVideo = (pathOrUrl: string, forceLoop = false) => {
         if (currentOverlayState.breakActive && currentOverlayState.breakVideoUrl === ytUrl) {
           const px = currentOverlayState.breakVideoPanX ?? 50;
           const py = currentOverlayState.breakVideoPanY ?? 50;
-          logger.info({ pathOrUrl }, "Break video: ready, starting decoder");
+          logger.info({ pathOrUrl, forceLoop }, "Break video: ready, starting decoder");
           streamIds.forEach((id) => sendLog(id, `Break video: starting playback`));
           streamIds.forEach((id) => {
-            if (activeStreams.has(id)) startBreakDecoder(id, pathOrUrl, mode, px, py);
+            if (activeStreams.has(id)) startBreakDecoder(id, pathOrUrl, mode, px, py, forceLoop);
           });
         } else {
           logger.info({ pathOrUrl }, "Break video: ready but break no longer active — skipping");
         }
       };
 
-      // Phase 1 — try HLS streaming (fast, works for YouTube live streams)
+      // Phase 1 — try HLS streaming (fast; works when URL is a YouTube live stream)
       logger.info({ url: ytUrl }, "Break video: resolving YouTube URL (trying live HLS first)");
       streamIds.forEach((id) => sendLog(id, `Break video: resolving YouTube URL…`));
       getYouTubeStreamUrl(ytUrl)
         .then((streamUrl) => {
           logger.info({ streamUrl }, "Break video: got live HLS URL — using streaming mode");
-          streamIds.forEach((id) => sendLog(id, `Break video: live stream URL resolved — starting playback`));
-          applyVideo(streamUrl);
+          streamIds.forEach((id) => sendLog(id, `Break video: live stream detected — starting playback`));
+          applyVideo(streamUrl, false);
         })
-        .catch((liveErr) => {
-          // Phase 2 — HLS failed (likely a regular video, not a live stream); download it
-          logger.warn({ err: liveErr.message }, "Break video: HLS resolve failed, falling back to download");
-          streamIds.forEach((id) => sendLog(id, `Break video: not a live stream — downloading video (1–2 min on first load, cached after)…`));
-          downloadYouTubeVideoToTemp(ytUrl, (msg) => {
-            streamIds.forEach((id) => sendLog(id, `Break video: ${msg}`));
-          })
-            .then(applyVideo)
-            .catch((dlErr) => {
-              logger.error({ err: dlErr.message }, "Break video YouTube download also failed");
-              streamIds.forEach((id) => sendLog(id, `Break video error: ${dlErr.message}`));
+        .catch(() => {
+          // Phase 2 — not a live stream; try getting the direct CDN video URL (instant, no download)
+          logger.info({ url: ytUrl }, "Break video: not a live stream, trying direct CDN URL");
+          streamIds.forEach((id) => sendLog(id, `Break video: fetching direct video URL…`));
+          getYouTubeVideoDirectUrl(ytUrl)
+            .then((cdnUrl) => {
+              logger.info("Break video: got direct CDN URL — starting looping playback");
+              streamIds.forEach((id) => sendLog(id, `Break video: URL resolved — starting playback`));
+              applyVideo(cdnUrl, true); // forceLoop=true: CDN URLs support seek/loop
+            })
+            .catch((cdnErr) => {
+              // Phase 3 — CDN URL also failed (restricted/private); fall back to full download
+              logger.warn({ err: cdnErr.message }, "Break video: CDN URL failed, falling back to download");
+              streamIds.forEach((id) => sendLog(id, `Break video: ${cdnErr.message.includes("cookies") ? cdnErr.message : "downloading video (may take 1–2 min on first load, cached after)…"}`));
+              downloadYouTubeVideoToTemp(ytUrl, (msg) => {
+                streamIds.forEach((id) => sendLog(id, `Break video: ${msg}`));
+              })
+                .then((filePath) => applyVideo(filePath, false))
+                .catch((dlErr) => {
+                  logger.error({ err: dlErr.message }, "Break video: all strategies failed");
+                  streamIds.forEach((id) => sendLog(id, `Break video error: ${dlErr.message}`));
+                });
             });
         });
     } else if (isHTTP) {
@@ -752,7 +763,7 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
 //
 // The break video is letterboxed (scale=decrease + pad) with transparent bars so the
 // gradient background (pipe:3) shows through the empty areas around the video.
-function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg", panX = 50, panY = 50) {
+function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg", panX = 50, panY = 50, forceLoop = false) {
   const proc = activeStreams.get(streamId);
   if (!proc?.uiRenderer) {
     logger.warn({ streamId }, "startBreakDecoder: no active stream or uiRenderer found");
@@ -795,7 +806,10 @@ function startBreakDecoder(streamId: string, videoPath: string, mode = "live-bg"
   // because -stream_loop doesn't work reliably on non-seekable HTTP streams.
   const decoderArgs: string[] = [];
 
-  if (isHttpSrc) {
+  if (forceLoop) {
+    // CDN video URLs (googlevideo.com) support HTTP range-requests so seek/loop works.
+    decoderArgs.push("-stream_loop", "-1");
+  } else if (isHttpSrc) {
     decoderArgs.push(
       "-reconnect", "1",
       "-reconnect_streamed", "1",

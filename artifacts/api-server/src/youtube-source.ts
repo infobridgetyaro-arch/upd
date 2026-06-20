@@ -29,30 +29,34 @@ export async function downloadYouTubeVideoToTemp(
 
   const destPath = path.join(uploadsDir, `break_yt_${Date.now()}.mp4`);
   const playerClients = getCookiesConfigured()
-    ? "web_creator,android,ios,mweb,web"
-    : "web_creator,android,ios,mweb";
+    ? "ios,mweb,web_creator,android,web"
+    : "ios,mweb,android";
 
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
       "--no-playlist",
-      "-f", "b[height<=720]/b[height<=480]/b",
+      "-f", "b[height<=720][ext=mp4]/b[height<=480][ext=mp4]/b[height<=720]/b[height<=480]/b",
       "--merge-output-format", "mp4",
       "--no-check-certificate",
       "--socket-timeout", "30",
       "--extractor-args", `youtube:player_client=${playerClients};formats=missing_pot`,
+      "--add-header", "Accept-Language:en-US,en;q=0.9",
       ...getCookiesArgs(),
       "-o", destPath,
       url,
     ]);
 
+    let stderrBuf = "";
     proc.stderr?.on("data", (d: Buffer) => {
-      const line = d.toString().trim();
-      if (onProgress && line && (
-        line.startsWith("[download]") ||
-        line.startsWith("[Merger]") ||
-        line.startsWith("[ffmpeg]")
+      const line = d.toString();
+      stderrBuf += line;
+      const trimmed = line.trim();
+      if (onProgress && trimmed && (
+        trimmed.startsWith("[download]") ||
+        trimmed.startsWith("[Merger]") ||
+        trimmed.startsWith("[ffmpeg]")
       )) {
-        onProgress(line.slice(0, 120));
+        onProgress(trimmed.slice(0, 120));
       }
     });
 
@@ -69,10 +73,11 @@ export async function downloadYouTubeVideoToTemp(
         resolve(destPath);
       } else {
         try { fs.unlinkSync(destPath); } catch {}
-        reject(new Error(
-          `yt-dlp could not download the video (exit ${code}). ` +
-          `Is the video public? Try uploading YouTube cookies for restricted videos.`
-        ));
+        // Do NOT cache failed URLs — allow the next attempt to retry fresh.
+        reject(new Error(humaniseYtdlpError(
+          stderrBuf.trim(),
+          `yt-dlp could not download the video (exit ${code}). Is the video public?`,
+        )));
       }
     });
 
@@ -100,6 +105,87 @@ export function getCookiesConfigured(): boolean {
   return fs.existsSync(path.join(process.cwd(), "cookies.txt"));
 }
 
+/** Friendly hint shown whenever YouTube blocks without cookies */
+const COOKIES_HINT =
+  "YouTube is blocking the request. Upload cookies.txt in Settings → YouTube Cookies to fix this.";
+
+/**
+ * Parses yt-dlp stderr and returns a user-friendly error message.
+ * Detects bot/sign-in blocks and suggests uploading cookies.
+ */
+export function humaniseYtdlpError(stderr: string, fallback: string): string {
+  const low = stderr.toLowerCase();
+  if (
+    low.includes("sign in") ||
+    low.includes("not a bot") ||
+    low.includes("confirm you") ||
+    low.includes("bot detection")
+  ) {
+    return COOKIES_HINT;
+  }
+  if (low.includes("private video") || low.includes("age-restricted") || low.includes("age restricted")) {
+    return `This video is private or age-restricted. Upload cookies.txt in Settings → YouTube Cookies.`;
+  }
+  return stderr ? `yt-dlp: ${stderr.slice(0, 300)}` : fallback;
+}
+
+/**
+ * Gets the direct CDN video URL for a YouTube VOD (not a live stream).
+ * Uses --get-url so there is NO download — the URL is passed straight to FFmpeg.
+ * Much faster than downloadYouTubeVideoToTemp (instant vs 1–2 min).
+ * CDN URLs are valid for several hours, long enough for any break session.
+ */
+export async function getYouTubeVideoDirectUrl(input: string): Promise<string> {
+  const url = input.trim();
+  // ios + mweb bypass bot detection most reliably in 2025 without cookies.
+  const playerClients = getCookiesConfigured()
+    ? "ios,mweb,web_creator,android,web"
+    : "ios,mweb,android";
+
+  return new Promise((resolve, reject) => {
+    const proc = spawn("yt-dlp", [
+      "--no-playlist",
+      "-f", "b[height<=720][ext=mp4]/b[height<=480][ext=mp4]/b[height<=720]/b[height<=480]/b",
+      "--get-url",
+      "--no-check-certificate",
+      "--socket-timeout", "20",
+      "--extractor-args", `youtube:player_client=${playerClients};formats=missing_pot`,
+      "--add-header", "Accept-Language:en-US,en;q=0.9",
+      ...getCookiesArgs(),
+      url,
+    ]);
+
+    let stdout = "";
+    let stderr = "";
+    proc.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
+    proc.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
+
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch {}
+      reject(new Error("Timeout getting YouTube video URL (20s)."));
+    }, 20000);
+
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      const lines = stdout.trim().split("\n").filter((l) => l.startsWith("http"));
+      const videoUrl = lines[0];
+      if (code === 0 && videoUrl) {
+        resolve(videoUrl);
+      } else {
+        reject(new Error(humaniseYtdlpError(stderr.trim(), "Could not get direct URL from YouTube.")));
+      }
+    });
+
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      reject(err.code === "ENOENT"
+        ? new Error("yt-dlp is not installed. Install with: pip install yt-dlp")
+        : err
+      );
+    });
+  });
+}
+
 export async function getYouTubeStreamUrl(input: string): Promise<string> {
   let url = input.trim();
   if (!url.startsWith("http")) {
@@ -112,12 +198,12 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
     }
   }
 
-  // Player client priority: ios is the most reliable without cookies.
-  // mweb is a good fallback. tv_embedded was deprecated in 2025.
-  // When cookies.txt is present, web client also works.
+  // ios bypasses bot-detection best in 2025 without cookies.
+  // mweb and android are reliable fallbacks.
+  // With cookies, the full web client stack is also available.
   const playerClients = getCookiesConfigured()
-    ? "web_creator,android,ios,mweb,web"
-    : "web_creator,android,ios,mweb";
+    ? "ios,mweb,web_creator,android,web"
+    : "ios,mweb,android";
 
   return new Promise((resolve, reject) => {
     const proc = spawn("yt-dlp", [
@@ -151,12 +237,10 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
       if (code === 0 && streamUrl) {
         resolve(streamUrl);
       } else {
-        const errMsg = stderr.trim().slice(0, 500);
-        reject(new Error(
-          errMsg
-            ? `yt-dlp: ${errMsg}`
-            : "Could not get YouTube URL. Is the video accessible? Try uploading YouTube cookies."
-        ));
+        reject(new Error(humaniseYtdlpError(
+          stderr.trim(),
+          "Could not get YouTube stream URL. Is the channel live and accessible?",
+        )));
       }
     });
 
